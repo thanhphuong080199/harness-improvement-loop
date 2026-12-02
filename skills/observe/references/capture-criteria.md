@@ -15,8 +15,39 @@ Capture an incident when one or more of the following occurs:
 - Agent lacks a needed inspection, diagnostic, or verification tool (`missing_tool_or_inspection`).
 - Agent repeatedly hits the same local environment setup/tooling issue (`recurring_env_issue`).
 - User must repeat project-specific knowledge across sessions (`repeated_knowledge`).
-- Context loss causes duplicated or incorrect work (`context_loss`).
+- Context loss or compaction loss causes duplicated or incorrect work (`context_loss` / `compaction_loss`).
 - Unnecessary complexity or excessive resource/context consumption creates friction (`excessive_complexity_or_cost` / `resource_inefficiency`).
+- Observable agent performance degradation occurs (`agent_degradation`) — record concrete observed behaviors without jumping to model-degradation root causes.
+- An ambiguous or novel systemic failure occurs that does not cleanly fit a predefined category (`unclassified` — never force premature categorization).
+
+### Agent Performance Degradation Signals (`category = agent_degradation` or `--degradation-behavior`)
+
+Capture **observable behaviors** (facts) separately from speculative root causes:
+- `repeatedly_ignoring_requirements`: Repeatedly ignoring previously established requirements.
+- `losing_original_objective`: Losing awareness of the original objective.
+- `repeating_unsuccessful_approaches`: Repeating unsuccessful approaches without changing strategy.
+- `increasingly_inconsistent_decisions`: Producing increasingly inconsistent decisions.
+- `repair_induced_regressions`: Introducing regressions while attempting repairs.
+- `claiming_completion_without_verification`: Claiming completion without adequate verification.
+- `excessive_complexity_without_progress`: Excessive complexity growth without meaningful progress.
+- `post_compaction_information_loss`: Losing important information after context compaction.
+
+**Anti-Speculation & Model-Blame Guardrails:**
+- Do **not** conclude that the model has degraded merely because a task failed.
+- Investigate alternative explanations (`--alt-explanation <domain>:<note>`) across: `context`, `tooling`, `instructions`, `environment`, `task_complexity`, `model_configuration`, and `ordinary_output_variability`.
+- `hil` blocks setting `--root-cause-status verified` for model degradation/limitation unless at least two distinct non-model alternative explanation domains are documented alongside concrete verification evidence.
+- Candidate interventions (`checkpointing`, `context_refresh`, `fresh_session`, `strategy_change`, `independent_verification`, `model_escalation`) are recorded for human review only — **never auto-executed in MVP**.
+
+### Multi-Label Concern & Failure-Mode Taxonomy (Progressively Loaded)
+
+Distinguish the 7 conceptual entities: **Concern** (quality attribute) ≠ **Capability** (`CAP-*`) ≠ **Failure Mode** (recognizable failure pattern) ≠ **Incident** (`INC-*`) ≠ **Root Cause** (verified/suspected explanation) ≠ **Intervention** (`IMP-*`) ≠ **Validation** (regression + real-world proof).
+
+- An incident may relate to **multiple** `--concern` and `--failure-mode` values.
+- Use `unclassified`, `unknown`, or extensible `custom:<slug>` (e.g., `custom:flaky_fixture_drift`) whenever an observation is ambiguous or novel; set `--taxonomy-confidence uncertain` (or `unclassified`) and explain briefly via `--taxonomy-note`.
+- Load only the taxonomy slice you need on demand via CLI:
+  - `hil taxonomy --concerns` (15 core concerns across 4 domains)
+  - `hil taxonomy --failure-modes --concern <concern_id>`
+  - `hil taxonomy --degradation`
 
 ### Resource-Related Failure Signals (`category = resource_inefficiency`)
 

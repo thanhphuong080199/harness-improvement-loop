@@ -344,7 +344,17 @@ def inspect_plugin_package(plugin_root: Optional[Path] = None) -> Dict[str, Any]
             "frontmatter_bytes": fm["frontmatter_bytes"],
         }
 
-    has_hooks = (root / "hooks" / "hooks.json").is_file()
+    hooks_path = root / "hooks" / "hooks.json"
+    has_hooks = hooks_path.is_file()
+    hook_events: List[str] = []
+    if has_hooks:
+        try:
+            hooks_doc = json.loads(hooks_path.read_text(encoding="utf-8"))
+            if isinstance(hooks_doc, dict) and isinstance(hooks_doc.get("hooks"), dict):
+                hook_events = sorted(hooks_doc["hooks"].keys())
+        except (OSError, json.JSONDecodeError):
+            hook_events = []
+    has_per_tool_hooks = any(e in ("PreToolUse", "PostToolUse", "UserPromptSubmit") for e in hook_events)
     has_mcp = (root / ".mcp.json").is_file()
 
     return {
@@ -357,6 +367,8 @@ def inspect_plugin_package(plugin_root: Optional[Path] = None) -> Dict[str, Any]
             "marketplace_manifest_present": bool(marketplace_manifest),
             "marketplace_name": marketplace_manifest.get("name") if marketplace_manifest else None,
             "has_hooks": has_hooks,
+            "hook_events": hook_events,
+            "has_per_tool_hooks": has_per_tool_hooks,
             "has_mcp_servers": has_mcp,
         },
         "skill_discovery": {

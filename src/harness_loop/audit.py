@@ -8,6 +8,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from .store import ProjectStore
+from .taxonomy import EPISTEMIC_PLACEHOLDERS, NON_MODEL_EXPLANATION_DOMAINS
 
 MARKER_BEGIN = "<!-- HIL:BEGIN -->"
 MARKER_END = "<!-- HIL:END -->"
@@ -208,9 +209,27 @@ def evaluate_proposal_proportion(
                 "task correctness in 'proposal.verification_procedure'."
             )
 
+    if int_type == "model_escalation_guidance":
+        alt_text = " ".join(simpler_alts).lower()
+        if not any(
+            k in alt_text
+            for k in ("checkpoint", "context", "fresh session", "strategy", "verif", "instruction", "tool", "compact")
+        ):
+            warnings.append(
+                "Degradation policy: before proposing model escalation, document why lower-cost interventions "
+                "(checkpointing, context refresh, fresh session, strategy change, independent verification, or "
+                "fixing context/instructions/tooling) were insufficient in 'problem.simpler_alternatives'."
+            )
+
     forbidden_mvp_phrases = (
         ("automatic model routing", "automatic model routing"),
         ("auto-routing", "automatic model routing"),
+        ("auto-escalat", "automatic model escalation"),
+        ("automatic session reset", "automatic session reset"),
+        ("automatic degradation intervention", "automatic degradation intervention execution"),
+        ("agent intelligence scor", "automated agent intelligence scoring"),
+        ("intelligence scoring", "automated agent intelligence scoring"),
+        ("speculative monitoring", "speculative monitoring infrastructure"),
         ("continuous telemetry", "continuous telemetry collection"),
         ("telemetry daemon", "continuous telemetry collection"),
         ("external monitoring", "external monitoring services"),
@@ -220,7 +239,7 @@ def evaluate_proposal_proportion(
         if needle in prop_text:
             warnings.append(
                 f"MVP scope guard: proposal mentions '{label}', which is out of scope for the lightweight MVP. "
-                f"Prefer eliminating unnecessary work using native agent capabilities."
+                f"Prefer eliminating unnecessary work or manual human-approved workflows using native agent capabilities."
             )
 
     return warnings
@@ -250,10 +269,12 @@ def build_pre_audit_report(store: ProjectStore) -> Dict[str, Any]:
                 1 for c in active_caps if c.get("execution_verification_status") == "unverified"
             ),
             "category_coverage": inv.get("category_coverage", {}),
+            "concern_coverage": inv.get("concern_coverage", {}),
             "capabilities": [
                 {
                     "capability_id": c["capability_id"],
                     "category": c["category"],
+                    "addressed_concerns": c.get("addressed_concerns", []),
                     "name": c["name"],
                     "location": c["location"],
                     "scope": c["scope"],
@@ -280,19 +301,76 @@ def build_pre_audit_report(store: ProjectStore) -> Dict[str, Any]:
     by_category: Dict[str, List[str]] = defaultdict(list)
     by_gap: Dict[str, List[str]] = defaultdict(list)
     by_component: Dict[str, List[str]] = defaultdict(list)
+    by_concern: Dict[str, List[str]] = defaultdict(list)
+    by_failure_mode: Dict[str, List[str]] = defaultdict(list)
     by_classification: Dict[str, int] = defaultdict(int)
 
     unresolved_hypotheses: List[Dict[str, Any]] = []
+    unclassified_or_uncertain: List[Dict[str, Any]] = []
+    degradation_observations: List[Dict[str, Any]] = []
 
     for inc in active_incidents:
         inc_id = inc["incident_id"]
-        by_category[inc.get("category", "other")].append(inc_id)
+        cat = inc.get("category", "other")
+        if cat not in ("unclassified", "other"):
+            by_category[cat].append(inc_id)
         gap = inc.get("analysis", {}).get("suspected_harness_gap", "unknown")
-        if gap not in ("none", "unknown"):
+        if gap not in ("none", "unknown", "unclassified"):
             by_gap[gap].append(inc_id)
         for comp in inc.get("facts", {}).get("affected_components", []):
             by_component[comp].append(inc_id)
         by_classification[inc.get("classification", "unverified_hypothesis")] += 1
+
+        # Multi-label taxonomy aggregation (gracefully handles legacy v1.0 records without 'taxonomy')
+        tax = inc.get("taxonomy") if isinstance(inc.get("taxonomy"), dict) else None
+        inc_concerns = tax.get("concerns", ["unclassified"]) if tax else ["unclassified"]
+        inc_modes = tax.get("failure_modes", ["unclassified"]) if tax else ["unclassified"]
+        tax_conf = tax.get("classification_confidence", "unclassified") if tax else "unclassified"
+
+        for cid in inc_concerns:
+            by_concern[cid].append(inc_id)
+        for fmid in inc_modes:
+            by_failure_mode[fmid].append(inc_id)
+
+        is_uncertain_or_unclassified = (
+            tax is None
+            or tax_conf in ("unclassified", "uncertain")
+            or inc.get("category") == "unclassified"
+            or inc.get("classification") == "unclassified"
+            or all(c in EPISTEMIC_PLACEHOLDERS for c in inc_concerns)
+            or all(m in EPISTEMIC_PLACEHOLDERS for m in inc_modes)
+        )
+        if is_uncertain_or_unclassified:
+            unclassified_or_uncertain.append(
+                {
+                    "incident_id": inc_id,
+                    "classification_confidence": tax_conf,
+                    "concerns": inc_concerns,
+                    "failure_modes": inc_modes,
+                    "legacy_v1_record": tax is None,
+                }
+            )
+
+        deg = inc.get("degradation_evidence")
+        if isinstance(deg, dict):
+            checked_domains = sorted(
+                {
+                    str(a.get("domain", "")).strip()
+                    for a in deg.get("alternative_explanations_considered", [])
+                    if isinstance(a, dict) and str(a.get("domain", "")).strip() in NON_MODEL_EXPLANATION_DOMAINS
+                }
+            )
+            degradation_observations.append(
+                {
+                    "incident_id": inc_id,
+                    "observed_behaviors": list(deg.get("observed_behaviors", [])),
+                    "session_stage": deg.get("session_stage", "unknown"),
+                    "compaction_occurred": deg.get("compaction_occurred"),
+                    "non_model_alternatives_checked": checked_domains,
+                    "candidate_interventions_manual_only": list(deg.get("candidate_interventions", [])),
+                    "root_cause_status": inc.get("analysis", {}).get("root_cause_status", "unverified"),
+                }
+            )
 
         rc_status = inc.get("analysis", {}).get("root_cause_status")
         if rc_status in ("unverified", "hypothesis") and inc.get("resolution_status") in (
@@ -309,6 +387,26 @@ def build_pre_audit_report(store: ProjectStore) -> Dict[str, Any]:
             )
 
     recurring_patterns: List[Dict[str, Any]] = []
+    for fmid, ids in sorted(by_failure_mode.items(), key=lambda kv: len(kv[1]), reverse=True):
+        if fmid not in EPISTEMIC_PLACEHOLDERS and len(ids) >= 2:
+            recurring_patterns.append(
+                {
+                    "dimension": "failure_mode",
+                    "key": fmid,
+                    "count": len(ids),
+                    "incident_ids": ids,
+                }
+            )
+    for cid, ids in sorted(by_concern.items(), key=lambda kv: len(kv[1]), reverse=True):
+        if cid not in EPISTEMIC_PLACEHOLDERS and len(ids) >= 2:
+            recurring_patterns.append(
+                {
+                    "dimension": "concern",
+                    "key": cid,
+                    "count": len(ids),
+                    "incident_ids": ids,
+                }
+            )
     for gap, ids in sorted(by_gap.items(), key=lambda kv: len(kv[1]), reverse=True):
         if len(ids) >= 2:
             recurring_patterns.append(
@@ -392,6 +490,13 @@ def build_pre_audit_report(store: ProjectStore) -> Dict[str, Any]:
         },
     }
 
+    taxonomy_summary = {
+        "by_concern": {k: list(v) for k, v in sorted(by_concern.items())},
+        "by_failure_mode": {k: list(v) for k, v in sorted(by_failure_mode.items())},
+        "unclassified_or_uncertain_incidents": unclassified_or_uncertain,
+        "degradation_observations": degradation_observations,
+    }
+
     return {
         "project_id": store.get_project_id(),
         "project_root": str(store.project_root),
@@ -406,6 +511,7 @@ def build_pre_audit_report(store: ProjectStore) -> Dict[str, Any]:
         "recurring_patterns": recurring_patterns,
         "high_impact_open_incidents": high_impact_open,
         "unresolved_hypotheses": unresolved_hypotheses,
+        "taxonomy_summary": taxonomy_summary,
         "existing_harness": existing_harness,
         "inventory_summary": inventory_summary,
         "improvements": improvement_summary,
@@ -429,6 +535,28 @@ def format_pre_audit_markdown(report: Dict[str, Any]) -> str:
             )
     else:
         lines.append("- None detected.")
+
+    tax_sum = report.get("taxonomy_summary", {})
+    unc_list = tax_sum.get("unclassified_or_uncertain_incidents", [])
+    if unc_list:
+        lines.extend(["", "## Unclassified or Uncertain Incidents (Do Not Force Premature Categories)"])
+        for u in unc_list:
+            legacy_tag = " [legacy v1.0]" if u.get("legacy_v1_record") else ""
+            lines.append(
+                f"- `{u['incident_id']}` confidence=`{u['classification_confidence']}` "
+                f"concerns={u['concerns']} failure_modes={u['failure_modes']}{legacy_tag}"
+            )
+
+    deg_list = tax_sum.get("degradation_observations", [])
+    if deg_list:
+        lines.extend(["", "## Observed Agent Performance Degradation (Facts Separate From Root Causes)"])
+        for d in deg_list:
+            alts = ", ".join(d["non_model_alternatives_checked"]) or "none checked yet"
+            cands = ", ".join(d["candidate_interventions_manual_only"]) or "none"
+            lines.append(
+                f"- `{d['incident_id']}` stage=`{d['session_stage']}` behaviors={d['observed_behaviors']} | "
+                f"non_model_alts_checked=[{alts}] | manual_candidates=[{cands}] | rc=`{d['root_cause_status']}`"
+            )
 
     lines.extend(["", "## Unresolved Hypotheses"])
     if report["unresolved_hypotheses"]:

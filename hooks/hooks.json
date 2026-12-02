@@ -1,0 +1,16 @@
+{
+  "description": "Read-only SessionStart banner reporting project-scoped Harness Improvement Loop observe mode (default ON/auto; zero per-tool hooks).",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/hil\" session-start"
+          }
+        ]
+      }
+    ]
+  }
+}

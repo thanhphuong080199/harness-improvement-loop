@@ -31,11 +31,13 @@ Resolve the CLI as `"${CLAUDE_PLUGIN_ROOT}/bin/hil"` in Claude Code plugin sessi
    # Only if user explicitly authorizes inspecting user-level/global capabilities:
    "${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" inventory init --include-user
    ```
-2. **Show current inventory** (optionally filtered by `--category` or `--status`):
+2. **Show current inventory** (optionally filtered by `--category`, `--concern`, or `--status`):
    ```bash
    "${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" inventory show
    "${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" inventory show --category automated_tests
+   "${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" inventory show --concern verification_and_evaluation_integrity
    ```
+   *(Inventory also maps each capability's `addressed_concerns` and reports informational `concern_coverage`; empty or `unknown` concerns are NEVER an automatic backlog.)*
 3. **Refresh inventory** (preserves stable `CAP-*` IDs, verified execution statuses, and effectiveness evidence; marks removed items `deprecated` + `stale` without deleting):
    ```bash
    "${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" inventory refresh

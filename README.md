@@ -2,9 +2,9 @@
 
 A lightweight, evidence-driven loop for continuously improving each repository's AI coding-agent development harness — including AI resource efficiency — based on real failures, human corrections, and observed engineering friction.
 
-- **Native Claude Code Plugin**: `.claude-plugin/plugin.json` + `.claude-plugin/marketplace.json` exposing `/harness-improvement-loop:observe` (auto-eligible + manual), `/harness-improvement-loop:audit` (manual-only), `/harness-improvement-loop:improve` (manual-only), and `/harness-improvement-loop:inventory` (manual-only baseline discovery).
+- **Native Claude Code Plugin**: `.claude-plugin/plugin.json` + `.claude-plugin/marketplace.json` + read-only `hooks/hooks.json` (`SessionStart` status banner; zero per-tool hooks) exposing `/harness-improvement-loop:observe` (auto-eligible + manual + per-project `on|manual|off|status` toggle, default **ON** on install), `/harness-improvement-loop:audit` (manual-only), `/harness-improvement-loop:improve` (manual-only), and `/harness-improvement-loop:inventory` (manual-only baseline discovery).
 - **Reusable by Codex & Gemini**: The exact same `skills/{observe,audit,improve,inventory}` directories install project-locally into `.agents/skills/` via `hil install`.
-- **One zero-dependency CLI (`bin/hil`)**: Pure Python 3.9+ stdlib — no databases, no daemons, no MCP servers, no always-running hooks, no extra LLM calls.
+- **One zero-dependency CLI (`bin/hil`)**: Pure Python 3.9+ stdlib — no databases, no daemons, no MCP servers, no per-tool hooks, no extra LLM calls.
 - **Strict project storage & privacy**: One canonical `<project_root>/.harness-loop/` store shared across Claude Code, Codex, Gemini, nested directories, and linked Git worktrees; lazily initialized on first valid incident (or explicit `hil inventory init`); auto-excluded from Git via `.harness-loop/.gitignore` (`*`); refuses writes inside plugin caches.
 
 ## Quickstart
@@ -40,10 +40,10 @@ See [docs/claude-code-plugin.md](docs/claude-code-plugin.md) for all 7 exact com
 | Context Tier | Measured Size | Heuristic Token Estimate | When Loaded |
 | :--- | :--- | :--- | :--- |
 | Native Claude plugin auto-eligible L1 (`observe`) | **392 B** | **~98 tokens** | Startup (auto-selection) |
-| Manual-only L1 (`audit` + `improve`, `disable-model-invocation: true`) | 587 B | ~146 tokens | Slash menu only |
+| Manual-only L1 (`audit` + `improve` + `inventory`, `disable-model-invocation: true`) | 943 B | ~236 tokens | Slash menu only |
 | Optional Codex/Gemini routing snippet (`AGENTS.md`) | 549 B (6 lines) | ~137 tokens | Always loaded (Codex/Gemini) |
-| Level 2 `SKILL.md` bodies (`observe` / `audit` / `improve`) | 4,034 B / 2,896 B / 3,733 B | ~1,008 / ~724 / ~933 | Only on invocation |
-| Level 3 `references/` (3 files, 1 per skill) | 10,322 B total | ~2,580 total | Only on demand |
+| Level 2 `SKILL.md` bodies (`observe` / `audit` / `improve` / `inventory`) | 5,873 B / 3,742 B / 3,918 B / 3,342 B | ~1,468 / ~936 / ~980 / ~836 | Only on invocation |
+| Level 3 `references/` (3 files, plus on-demand `hil taxonomy`) | 23,810 B total | ~5,953 total | Only on demand |
 | `.harness-loop/` incident history | **0 B** | **0 tokens** | Never auto-injected |
 
 ## Verification Results
@@ -51,15 +51,18 @@ See [docs/claude-code-plugin.md](docs/claude-code-plugin.md) for all 7 exact com
 ```bash
 /usr/bin/python3 -m unittest discover -s tests -v
 ```
-- **35 / 35 tests pass** on macOS built-in Python `3.9.6` and Homebrew Python `3.14.6`, covering:
+- **49 / 49 tests pass** on macOS built-in Python `3.9.6` and Homebrew Python `3.14.6`, covering:
   - All 13 representative failure/guardrail scenarios + CLI end-to-end (`tests/test_harness_loop.py`).
-  - Native Claude Code plugin manifest validation, real `claude 2.1.89` lifecycle (`marketplace add`, `install`, `list`, `disable`, `enable`, version bump `0.4.0` -> `0.4.1` + `update`, `uninstall`) in an isolated temp `HOME`, canonical primary-repo resolution across nested subdirs & linked Git worktrees (with incident survival after `git worktree remove`), true lazy init, private `.harness-loop/.gitignore` exclusion + intentional sanitized `--out` export, plugin cache write guard, and coexistence with mock `superpowers`/`ponytail` plugins (`tests/test_claude_plugin.py`).
+  - Native Claude Code plugin manifest & `hooks/hooks.json` validation, real `claude 2.1.89` lifecycle (`marketplace add`, `install`, `list`, `disable`, `enable`, version bump `0.4.0` -> `0.4.1` + `update`, `uninstall`) in an isolated temp `HOME`, canonical primary-repo resolution across nested subdirs & linked Git worktrees (with incident survival after `git worktree remove`), true lazy init, private `.harness-loop/.gitignore` exclusion + intentional sanitized `--out` export, plugin cache write guard, and coexistence with mock `superpowers`/`ponytail` plugins (`tests/test_claude_plugin.py`).
   - All 8 Initial Harness Inventory criteria (`tests/test_inventory.py`).
   - AI Resource Management inventory discovery, measured-vs-estimated-vs-quota epistemic guards, value-vs-cost validation, audit clustering, and waste-elimination-first improvement policy (`tests/test_resource_management.py`).
+  - Extensible Concern & Failure-Mode Taxonomy (7-entity separation, multi-label clustering, `unclassified`/`unknown`/`custom:<slug>`, all 8 Agent Performance Degradation behavioral signals, anti-premature-model-blame guardrails, MVP no-auto-execution / no-intelligence-scoring guards, Inventory concern mapping, legacy v1.0 backward compatibility, and zero startup overhead regression in `tests/test_taxonomy_and_degradation.py`).
+  - Project-scoped Ponytail-style observe mode toggles (`on`/`auto`, `manual`, `off`, `status`), default-ON lazy-init behavior, Git worktree sharing & cross-project isolation, deterministic capture enforcement, and read-only `SessionStart` banner hook (`tests/test_observe_mode.py`).
 - Live interactive LLM skill activation and side-by-side testing with your real installed plugins remain **unverified until live session trials** (see [docs/live-trial-protocol.md](docs/live-trial-protocol.md)).
 
 ## Documentation Index
 
+- [docs/concern-and-failure-taxonomy.md](docs/concern-and-failure-taxonomy.md) — Evidence-backed Concern Map, extensible Failure-Mode Taxonomy, Agent Performance Degradation protocol, known limitations & unresolved research questions.
 - [docs/claude-code-plugin.md](docs/claude-code-plugin.md) — Native Claude Code plugin guide, all 7 lifecycle commands, verification matrix, provider limitations.
 - [docs/research-summary.md](docs/research-summary.md) — Targeted research, local host inspection, rejected alternatives, verified references.
 - [docs/architecture.md](docs/architecture.md) — Storage ADR, deterministic guardrails, known limitations, evidence-driven future backlog.

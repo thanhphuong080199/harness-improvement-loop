@@ -8,6 +8,18 @@ import secrets
 from typing import Any, Dict, List, Optional
 
 from . import SCHEMA_VERSION
+from .taxonomy import (
+    ALTERNATIVE_EXPLANATION_DOMAINS,
+    DEGRADATION_CANDIDATE_INTERVENTIONS,
+    DEGRADATION_SIGNALS,
+    EPISTEMIC_PLACEHOLDERS,
+    NON_MODEL_EXPLANATION_DOMAINS,
+    SESSION_STAGES,
+    TAXONOMY_CONFIDENCE_LEVELS,
+    TAXONOMY_VERSION,
+    is_valid_concern_id,
+    is_valid_failure_mode_id,
+)
 
 
 class ValidationError(ValueError):
@@ -27,6 +39,8 @@ INCIDENT_CATEGORIES = (
     "context_loss",
     "excessive_complexity_or_cost",
     "resource_inefficiency",
+    "agent_degradation",
+    "unclassified",
     "other",
 )
 
@@ -39,6 +53,7 @@ INCIDENT_CLASSIFICATIONS = (
     "model_capability_limitation",
     "unclear_or_changing_requirement",
     "unverified_hypothesis",
+    "unclassified",
 )
 
 SUSPECTED_HARNESS_GAPS = (
@@ -61,6 +76,13 @@ SUSPECTED_HARNESS_GAPS = (
     "unbounded_retry_loop",
     "expensive_verification_workflow",
     "missing_resource_visibility",
+    "compaction_or_context_rot",
+    "tool_or_env_contract_gap",
+    "evaluation_integrity_gap",
+    "coordination_gap",
+    "security_or_permission_gap",
+    "stale_or_poisoned_memory",
+    "unclassified",
     "unknown",
 )
 
@@ -110,6 +132,11 @@ IMPROVEMENT_INTERVENTION_TYPES = (
     "context_or_skill_pruning",
     "retry_or_stopping_guardrail",
     "checkpoint_or_handoff_workflow",
+    "context_refresh_workflow",
+    "fresh_session_protocol",
+    "strategy_change_guardrail",
+    "independent_verification_gate",
+    "model_escalation_guidance",
     "model_or_effort_guidance",
     "none",
     "other",
@@ -274,6 +301,169 @@ def validate_resource_evidence(
             )
 
 
+def build_taxonomy_tags(
+    *,
+    concerns: Optional[List[str]] = None,
+    failure_modes: Optional[List[str]] = None,
+    classification_confidence: Optional[str] = None,
+    notes: str = "",
+) -> Dict[str, Any]:
+    """Construct a multi-label, extensible taxonomy block supporting unclassified/unknown observations."""
+    clean_concerns = _clean_str_list(concerns) or ["unclassified"]
+    clean_modes = _clean_str_list(failure_modes) or ["unclassified"]
+
+    if classification_confidence is None:
+        all_placeholder = all(c in EPISTEMIC_PLACEHOLDERS for c in clean_concerns) and all(
+            m in EPISTEMIC_PLACEHOLDERS for m in clean_modes
+        )
+        conf = "unclassified" if all_placeholder else "tentative"
+    else:
+        conf = classification_confidence.strip()
+
+    return {
+        "taxonomy_version": TAXONOMY_VERSION,
+        "concerns": clean_concerns,
+        "failure_modes": clean_modes,
+        "classification_confidence": conf,
+        "notes": notes.strip(),
+    }
+
+
+def validate_taxonomy_tags(taxonomy: Dict[str, Any]) -> None:
+    """Validate multi-label concerns and failure modes while allowing unclassified, unknown, and custom:<slug>."""
+    if not isinstance(taxonomy, dict):
+        raise ValidationError("'taxonomy' must be a JSON object when provided.")
+
+    concerns = taxonomy.get("concerns")
+    if not isinstance(concerns, list):
+        raise ValidationError("'taxonomy.concerns' must be a list.")
+    for cid in concerns:
+        if not is_valid_concern_id(cid):
+            raise ValidationError(
+                f"Invalid taxonomy concern '{cid}'. Use a known concern ID, 'unclassified', 'unknown', "
+                f"or extensible 'custom:<slug>' (lowercase alphanumeric/underscore/hyphen)."
+            )
+
+    modes = taxonomy.get("failure_modes")
+    if not isinstance(modes, list):
+        raise ValidationError("'taxonomy.failure_modes' must be a list.")
+    for fmid in modes:
+        if not is_valid_failure_mode_id(fmid):
+            raise ValidationError(
+                f"Invalid taxonomy failure_mode '{fmid}'. Use a known failure mode ID, 'unclassified', "
+                f"'unknown', or extensible 'custom:<slug>' (lowercase alphanumeric/underscore/hyphen)."
+            )
+
+    conf = taxonomy.get("classification_confidence", "unclassified")
+    if conf not in TAXONOMY_CONFIDENCE_LEVELS:
+        raise ValidationError(
+            f"Invalid taxonomy.classification_confidence '{conf}'. "
+            f"Allowed: {', '.join(TAXONOMY_CONFIDENCE_LEVELS)}"
+        )
+
+
+def build_degradation_evidence(
+    *,
+    observed_behaviors: Optional[List[str]] = None,
+    observable_details: str = "",
+    session_stage: str = "unknown",
+    compaction_occurred: Optional[bool] = None,
+    alternative_explanations_considered: Optional[List[Dict[str, str]]] = None,
+    candidate_interventions: Optional[List[str]] = None,
+    auto_execution_enabled: bool = False,
+) -> Dict[str, Any]:
+    """Construct observable agent-performance-degradation evidence strictly separate from root causes."""
+    alts: List[Dict[str, str]] = []
+    for item in alternative_explanations_considered or []:
+        if isinstance(item, dict):
+            dom = str(item.get("domain", "")).strip()
+            note = str(item.get("note", "")).strip()
+            if dom:
+                alts.append({"domain": dom, "note": note})
+
+    return {
+        "observed_behaviors": _clean_str_list(observed_behaviors),
+        "observable_details": observable_details.strip(),
+        "session_stage": session_stage.strip() or "unknown",
+        "compaction_occurred": compaction_occurred,
+        "alternative_explanations_considered": alts,
+        "candidate_interventions": _clean_str_list(candidate_interventions),
+        "auto_execution_enabled": auto_execution_enabled,
+    }
+
+
+def validate_degradation_evidence(
+    evidence: Dict[str, Any],
+    *,
+    require_observed_behaviors: bool = True,
+) -> None:
+    """Validate observable degradation evidence, anti-speculation rules, and MVP no-auto-execution guard."""
+    if not isinstance(evidence, dict):
+        raise ValidationError("'degradation_evidence' must be a JSON object when provided.")
+
+    if evidence.get("auto_execution_enabled") is True:
+        raise ValidationError(
+            "MVP guardrail: degradation candidate interventions must NOT be automatically executed "
+            "('degradation_evidence.auto_execution_enabled' must be false)."
+        )
+
+    behaviors = evidence.get("observed_behaviors")
+    if not isinstance(behaviors, list):
+        raise ValidationError("'degradation_evidence.observed_behaviors' must be a list.")
+    clean_behaviors = _clean_str_list(behaviors)
+    if require_observed_behaviors and not clean_behaviors:
+        raise ValidationError(
+            "Epistemic guard: degradation_evidence requires at least one concrete observable behavior in "
+            "'observed_behaviors'. Distinguish observable behavior from speculative root causes."
+        )
+    for b in clean_behaviors:
+        if b not in DEGRADATION_SIGNALS:
+            raise ValidationError(
+                f"Invalid degradation_evidence.observed_behaviors entry '{b}'. "
+                f"Allowed: {', '.join(DEGRADATION_SIGNALS)}"
+            )
+
+    stage = evidence.get("session_stage", "unknown")
+    if stage not in SESSION_STAGES:
+        raise ValidationError(
+            f"Invalid degradation_evidence.session_stage '{stage}'. Allowed: {', '.join(SESSION_STAGES)}"
+        )
+
+    compaction = evidence.get("compaction_occurred")
+    if compaction is not None and not isinstance(compaction, bool):
+        raise ValidationError("'degradation_evidence.compaction_occurred' must be boolean or null.")
+
+    alts = evidence.get("alternative_explanations_considered", [])
+    if not isinstance(alts, list):
+        raise ValidationError("'degradation_evidence.alternative_explanations_considered' must be a list.")
+    for item in alts:
+        if not isinstance(item, dict):
+            raise ValidationError(
+                "Each entry in 'degradation_evidence.alternative_explanations_considered' must be an object "
+                "with 'domain' and 'note'."
+            )
+        dom = str(item.get("domain", "")).strip()
+        if dom not in ALTERNATIVE_EXPLANATION_DOMAINS:
+            raise ValidationError(
+                f"Invalid alternative explanation domain '{dom}'. "
+                f"Allowed: {', '.join(ALTERNATIVE_EXPLANATION_DOMAINS)}"
+            )
+        if not str(item.get("note", "")).strip():
+            raise ValidationError(
+                f"Alternative explanation domain '{dom}' requires a non-empty 'note' explaining what was checked."
+            )
+
+    interventions = evidence.get("candidate_interventions", [])
+    if not isinstance(interventions, list):
+        raise ValidationError("'degradation_evidence.candidate_interventions' must be a list.")
+    for inv in _clean_str_list(interventions):
+        if inv not in DEGRADATION_CANDIDATE_INTERVENTIONS:
+            raise ValidationError(
+                f"Invalid degradation_evidence.candidate_interventions entry '{inv}'. "
+                f"Allowed: {', '.join(DEGRADATION_CANDIDATE_INTERVENTIONS)}"
+            )
+
+
 def new_incident(
     *,
     project_id: str,
@@ -296,6 +486,11 @@ def new_incident(
     related_incidents: Optional[List[str]] = None,
     harness_engineering_concepts: Optional[List[str]] = None,
     resource_evidence: Optional[Dict[str, Any]] = None,
+    concerns: Optional[List[str]] = None,
+    failure_modes: Optional[List[str]] = None,
+    taxonomy_confidence: Optional[str] = None,
+    taxonomy_notes: str = "",
+    degradation_evidence: Optional[Dict[str, Any]] = None,
     incident_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     now = utc_now_iso()
@@ -311,6 +506,12 @@ def new_incident(
         "classification": classification.strip(),
         "severity": severity.strip(),
         "resolution_status": "open",
+        "taxonomy": build_taxonomy_tags(
+            concerns=concerns,
+            failure_modes=failure_modes,
+            classification_confidence=taxonomy_confidence,
+            notes=taxonomy_notes,
+        ),
         "facts": {
             "user_reported_symptom": user_reported_symptom.strip(),
             "expected_behavior": expected_behavior.strip(),
@@ -338,6 +539,8 @@ def new_incident(
     }
     if resource_evidence is not None:
         record["resource_evidence"] = resource_evidence
+    if degradation_evidence is not None:
+        record["degradation_evidence"] = degradation_evidence
     validate_incident(record)
     return record
 
@@ -436,6 +639,49 @@ def validate_incident(record: Dict[str, Any]) -> None:
     elif record.get("resource_evidence") is not None:
         validate_resource_evidence(record["resource_evidence"], require_value_assessment=False)
 
+    # Multi-label taxonomy validation (optional on legacy v1.0 records for full backward compatibility).
+    taxonomy = record.get("taxonomy")
+    if taxonomy is not None:
+        validate_taxonomy_tags(taxonomy)
+
+    # Agent performance degradation validation (strictly separates observable behaviors from root causes).
+    deg_ev = record.get("degradation_evidence")
+    if record.get("category") == "agent_degradation":
+        if deg_ev is None:
+            raise ValidationError(
+                "Degradation evidence guard: category='agent_degradation' requires a 'degradation_evidence' "
+                "object with concrete 'observed_behaviors' to separate observed behavior from speculative root causes."
+            )
+        validate_degradation_evidence(deg_ev, require_observed_behaviors=True)
+    elif deg_ev is not None:
+        validate_degradation_evidence(deg_ev, require_observed_behaviors=True)
+
+    # Anti-premature-model-blame guardrail: do not verify model degradation from task failure alone.
+    failure_modes = (taxonomy or {}).get("failure_modes", []) if isinstance(taxonomy, dict) else []
+    claims_model_degradation = (
+        record.get("classification") == "model_capability_limitation"
+        or "suspected_model_or_config_regression" in failure_modes
+        or (
+            deg_ev is not None
+            and any(p in statement.lower() for p in ("model degraded", "model degradation", "model regression"))
+        )
+    )
+    if rc_status == "verified" and claims_model_degradation:
+        alts = (deg_ev or {}).get("alternative_explanations_considered", []) if isinstance(deg_ev, dict) else []
+        checked_non_model = {
+            str(a.get("domain", "")).strip()
+            for a in alts
+            if isinstance(a, dict) and str(a.get("domain", "")).strip() in NON_MODEL_EXPLANATION_DOMAINS
+        }
+        if len(checked_non_model) < 2:
+            raise ValidationError(
+                "Epistemic guard: do not conclude verified model degradation merely because a task failed. "
+                "Before setting root_cause_status='verified' for model degradation/limitation, record at least "
+                "two distinct non-model alternative explanations investigated in "
+                "'degradation_evidence.alternative_explanations_considered' "
+                f"(domains: {', '.join(NON_MODEL_EXPLANATION_DOMAINS)})."
+            )
+
 
 def new_improvement(
     *,
@@ -456,6 +702,8 @@ def new_improvement(
     priority: str = "medium",
     remaining_uncertainty: str = "",
     harness_engineering_concepts: Optional[List[str]] = None,
+    target_concerns: Optional[List[str]] = None,
+    target_failure_modes: Optional[List[str]] = None,
     improvement_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     now = utc_now_iso()
@@ -501,6 +749,11 @@ def new_improvement(
         "harness_engineering_concepts": _clean_str_list(harness_engineering_concepts),
         "redactions_applied": [],
     }
+    if target_concerns is not None or target_failure_modes is not None:
+        record["taxonomy"] = build_taxonomy_tags(
+            concerns=target_concerns,
+            failure_modes=target_failure_modes,
+        )
     validate_improvement(record)
     return record
 
@@ -584,3 +837,6 @@ def validate_improvement(record: Dict[str, Any]) -> None:
                 "effectiveness. Status 'observed_effective' requires at least one entry in "
                 "'validation.real_world_observations'."
             )
+
+    if record.get("taxonomy") is not None:
+        validate_taxonomy_tags(record["taxonomy"])

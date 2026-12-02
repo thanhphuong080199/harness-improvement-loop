@@ -11,7 +11,7 @@ harness-improvement-loop/
 │   └── marketplace.json          # Marketplace catalog for local or GitHub distribution
 ├── skills/
 │   ├── observe/
-│   │   ├── SKILL.md              # /harness-improvement-loop:observe (auto-eligible + manual)
+│   │   ├── SKILL.md              # /harness-improvement-loop:observe (auto-eligible + manual + on/manual/off toggle)
 │   │   └── references/capture-criteria.md
 │   ├── audit/
 │   │   ├── SKILL.md              # /harness-improvement-loop:audit (manual only)
@@ -21,20 +21,26 @@ harness-improvement-loop/
 │   │   └── references/cli-reference.md
 │   └── inventory/
 │       └── SKILL.md              # /harness-improvement-loop:inventory (manual only)
+├── hooks/
+│   └── hooks.json                # Lightweight read-only SessionStart observe-mode banner (zero per-tool hooks)
 ├── bin/hil                       # Portable CLI invoked via "${CLAUDE_PLUGIN_ROOT}/bin/hil"
 └── src/harness_loop/             # Zero-dependency Python 3.9+ stdlib package
 ```
 
-### Activation Policy (Native Claude Code Frontmatter)
+### Activation Policy & Project-Scoped Observe Mode (Ponytail-Style)
 
 | Skill | Slash Command | `disable-model-invocation` | `user-invocable` | Activation Policy |
 | :--- | :--- | :--- | :--- | :--- |
-| `observe` | `/harness-improvement-loop:observe` | `false` (default) | `true` | Eligible for automatic activation on meaningful failures/corrections (excludes TDD red tests & typos) + manual fallback. |
+| `observe` | `/harness-improvement-loop:observe` | `false` (default) | `true` | Auto-eligible when project `observe_mode=auto` (**default on install**). Toggle per project via `/harness-improvement-loop:observe on\|manual\|off\|status` (or `hil mode`). |
 | `audit` | `/harness-improvement-loop:audit` | `true` | `true` | **Explicitly user-invoked only.** Never fires automatically when an incident is captured. |
 | `improve` | `/harness-improvement-loop:improve` | `true` | `true` | **Explicitly user-invoked only.** Never modifies harness files without user approval. |
 | `inventory` | `/harness-improvement-loop:inventory` | `true` | `true` | **Explicitly user-invoked only.** Initializes, shows, refreshes, inspects, or updates the project Harness Inventory baseline (0 auto-activation overhead). |
 
-- **Zero always-running hooks** (`hooks/` absent), **zero MCP servers** (`.mcp.json` absent), **zero extra LLM calls per user message**.
+- **Project-scoped observe modes** (stored in `<project_root>/.harness-loop/project.json`, shared across worktrees, isolated per repo; **default = `auto` / ON** when freshly installed without creating `.harness-loop/`):
+  - `on` / `auto` *(default)*: Auto-eligible observation is **ON** + manual capture works.
+  - `manual`: Auto-eligible observation is **OFF** (`hil capture --invocation-source auto` is deterministically blocked); explicit user-invoked `/harness-improvement-loop:observe` still works.
+  - `off`: Observation is **OFF** for this project (captures blocked unless `--allow-when-off` is passed); `audit`, `inventory`, and `improve` remain available.
+- **Read-only `SessionStart` banner (`hooks/hooks.json`)**: On session start/resume/clear/compact, `hil session-start` announces the active project's observe status to the user (`systemMessage`) and passes a concise mode directive (`additionalContext`) to Claude without creating `.harness-loop/`. **Zero per-tool hooks** (`PreToolUse`/`PostToolUse` absent), **zero MCP servers**, **zero extra LLM calls**.
 
 ## 2. Exact Commands (Verified Against Claude Code `2.1.89`)
 

@@ -13,6 +13,13 @@ from .audit import _extract_frontmatter_bytes
 from .models import ValidationError, utc_now_iso
 from .redact import redact_object
 from .store import ProjectStore, StoreError, _atomic_write_json, _read_json, assert_safe_workspace
+from .taxonomy import (
+    CAPABILITY_CATEGORY_CONCERNS,
+    CONCERN_IDS,
+    TAXONOMY_VERSION,
+    USER_OR_RUNTIME_SCOPED_CONCERNS,
+    is_valid_concern_id,
+)
 
 INVENTORY_FILE = "inventory.json"
 
@@ -84,12 +91,15 @@ def _make_record(
     discovery_status: str = "present",
     known_limitations: Optional[List[str]] = None,
     location_key: Optional[str] = None,
+    addressed_concerns: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     now = utc_now_iso()
     cap_id = make_capability_id(scope, category, location_key or location)
+    concerns = list(addressed_concerns) if addressed_concerns else list(CAPABILITY_CATEGORY_CONCERNS.get(category, ("unclassified",)))
     return {
         "capability_id": cap_id,
         "category": category,
+        "addressed_concerns": concerns,
         "name": name,
         "purpose": purpose,
         "location": location,
@@ -433,6 +443,42 @@ def _discover_project_capabilities(project_root: Path) -> List[Dict[str, Any]]:
                     discovery_mechanism=f"Targeted hooks key inspection in {rel}",
                     invocation_mechanism="Enforced automatically by agent hook runner",
                     applicable_agents=agents,
+                    addressed_concerns=["architecture_and_codebase_integrity", "behavioral_and_execution_reliability", "security_and_permission_boundaries"],
+                )
+            )
+        if data and isinstance(data.get("permissions"), dict) and data["permissions"]:
+            perm_keys = sorted(k for k in data["permissions"].keys() if k in ("allow", "deny", "ask", "defaultMode"))
+            if perm_keys:
+                caps.append(
+                    _make_record(
+                        category="architecture_constraints",
+                        name=f"permissions:{rel}",
+                        purpose=f"Agent permission boundary rules configured in {rel} (keys: {', '.join(perm_keys)}).",
+                        location=rel,
+                        location_key=f"{rel}#permissions",
+                        scope="project_specific",
+                        discovery_mechanism=f"Targeted permissions key inspection in {rel} (non-secret)",
+                        invocation_mechanism="Enforced by agent permission boundary runtime",
+                        applicable_agents=agents,
+                        addressed_concerns=["security_and_permission_boundaries"],
+                    )
+                )
+
+    claude_rules_dir = root / ".claude" / "rules"
+    if claude_rules_dir.is_dir():
+        rule_files = sorted(claude_rules_dir.glob("*.md"))
+        if rule_files:
+            caps.append(
+                _make_record(
+                    category="project_instructions",
+                    name=".claude/rules/",
+                    purpose=f"Scoped Claude Code project rules ({len(rule_files)} Markdown file(s)).",
+                    location=".claude/rules",
+                    scope="project_specific",
+                    discovery_mechanism="Targeted check for .claude/rules/*.md",
+                    invocation_mechanism="Conditionally/progressively loaded by Claude Code",
+                    applicable_agents=["claude-code"],
+                    addressed_concerns=["instruction_governance", "context_management"],
                 )
             )
 
@@ -687,6 +733,7 @@ def _discover_project_capabilities(project_root: Path) -> List[Dict[str, Any]]:
                 invocation_mechanism="Invoke specific test file/target before running full CI suite",
                 applicable_agents=["claude-code", "codex", "gemini"],
                 known_limitations=["Presence of test runners does not guarantee fast/scoped targets are documented or used."],
+                addressed_concerns=["resource_and_model_efficiency", "verification_and_evaluation_integrity"],
             )
         )
 
@@ -704,6 +751,7 @@ def _discover_project_capabilities(project_root: Path) -> List[Dict[str, Any]]:
                 discovery_mechanism="Targeted check for session handoff/checkpoint files",
                 invocation_mechanism="Read/update at context compaction or session resume boundaries",
                 applicable_agents=["claude-code", "codex", "gemini"],
+                addressed_concerns=["recovery_and_session_continuity", "context_management", "resource_and_model_efficiency"],
             )
         )
 
@@ -723,6 +771,7 @@ def _discover_project_capabilities(project_root: Path) -> List[Dict[str, Any]]:
                 "Measures local context/skill bytes only; does not query provider billing/subscription quota APIs. "
                 "Use native provider tools (e.g. Claude Code /cost, /context, /compact) for runtime token/quota visibility."
             ],
+            addressed_concerns=["resource_and_model_efficiency", "observability_and_diagnostics", "context_management"],
         )
     )
 
@@ -865,6 +914,33 @@ def _compute_category_coverage(
     return coverage
 
 
+def _compute_concern_coverage(
+    capabilities: List[Dict[str, Any]],
+    *,
+    include_user: bool,
+) -> Dict[str, str]:
+    """Summarize discovery status per taxonomy Concern without treating uninspected areas as missing."""
+    coverage: Dict[str, str] = {}
+    for cid in CONCERN_IDS:
+        active = [
+            c
+            for c in capabilities
+            if cid in c.get("addressed_concerns", []) and c.get("discovery_status") != "deprecated"
+        ]
+        statuses = {c.get("discovery_status") for c in active}
+        if "present" in statuses:
+            coverage[cid] = "present"
+        elif "partially_available" in statuses:
+            coverage[cid] = "partially_available"
+        elif "unknown" in statuses:
+            coverage[cid] = "unknown"
+        elif not include_user and cid in USER_OR_RUNTIME_SCOPED_CONCERNS:
+            coverage[cid] = "unknown"
+        else:
+            coverage[cid] = "not_found_in_inspected_scope"
+    return coverage
+
+
 def _link_incidents_and_improvements(
     capabilities: List[Dict[str, Any]],
     store: ProjectStore,
@@ -954,6 +1030,9 @@ def collect_and_save_inventory(
             for lim in prev.get("known_limitations", []):
                 if lim not in merged_item["known_limitations"]:
                     merged_item["known_limitations"].append(lim)
+            for c_id in prev.get("addressed_concerns", []):
+                if c_id not in merged_item["addressed_concerns"]:
+                    merged_item["addressed_concerns"].append(c_id)
             if prev.get("custom_purpose"):
                 merged_item["purpose"] = prev["purpose"]
                 merged_item["custom_purpose"] = True
@@ -969,10 +1048,18 @@ def collect_and_save_inventory(
         if prev.get("scope") == "global" and not include_user:
             # Global scope wasn't re-inspected this run -> mark stale/unknown, NOT deprecated!
             kept = dict(prev)
+            kept.setdefault(
+                "addressed_concerns",
+                list(CAPABILITY_CATEGORY_CONCERNS.get(kept.get("category", ""), ("unclassified",))),
+            )
             kept["stale"] = True
             merged.append(kept)
         else:
             deprecated = dict(prev)
+            deprecated.setdefault(
+                "addressed_concerns",
+                list(CAPABILITY_CATEGORY_CONCERNS.get(deprecated.get("category", ""), ("unclassified",))),
+            )
             deprecated["discovery_status"] = "deprecated"
             deprecated["stale"] = True
             merged.append(deprecated)
@@ -981,9 +1068,11 @@ def collect_and_save_inventory(
     merged.sort(key=lambda c: (c["category"], c["scope"], c["name"], c["capability_id"]))
 
     coverage = _compute_category_coverage(merged, include_user=include_user)
+    concern_coverage = _compute_concern_coverage(merged, include_user=include_user)
 
     doc: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
+        "taxonomy_version": TAXONOMY_VERSION,
         "project_id": store.get_project_id(),
         "created_at": existing.get("created_at", now) if existing else now,
         "refreshed_at": now,
@@ -992,9 +1081,10 @@ def collect_and_save_inventory(
         "inspection_notes": inspection_notes,
         "policy_note": (
             "Discovery does not prove execution correctness, and successful execution does not prove "
-            "effectiveness. A capability not found in inspected scope is not automatically a harness deficiency."
+            "effectiveness. A capability or concern not found in inspected scope is not automatically a harness deficiency."
         ),
         "category_coverage": coverage,
+        "concern_coverage": concern_coverage,
         "capabilities": merged,
     }
 
@@ -1017,6 +1107,7 @@ def update_capability(
     execution_verification_status: Optional[str] = None,
     add_limitations: Optional[List[str]] = None,
     add_effectiveness: Optional[List[str]] = None,
+    add_concerns: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Targeted update of a single capability record (e.g., after verification or approved improvement)."""
     with store._locked():
@@ -1064,8 +1155,22 @@ def update_capability(
             if s and s not in target["effectiveness_evidence"]:
                 target["effectiveness_evidence"].append(s)
 
+        if add_concerns:
+            target.setdefault("addressed_concerns", [])
+            for cid in add_concerns:
+                s = cid.strip()
+                if not is_valid_concern_id(s):
+                    raise ValidationError(
+                        f"Invalid concern '{s}'. Use a known concern ID, 'unclassified', 'unknown', or 'custom:<slug>'."
+                    )
+                if s not in target["addressed_concerns"]:
+                    target["addressed_concerns"].append(s)
+
         inv["refreshed_at"] = utc_now_iso()
         inv["category_coverage"] = _compute_category_coverage(
+            inv["capabilities"], include_user=bool(inv.get("user_level_inspected"))
+        )
+        inv["concern_coverage"] = _compute_concern_coverage(
             inv["capabilities"], include_user=bool(inv.get("user_level_inspected"))
         )
         sanitized, notes = redact_object(inv)
@@ -1087,12 +1192,15 @@ def format_inventory_markdown(
     *,
     category: Optional[str] = None,
     status: Optional[str] = None,
+    concern: Optional[str] = None,
 ) -> str:
     caps = inv.get("capabilities", [])
     if category:
         caps = [c for c in caps if c.get("category") == category]
     if status:
         caps = [c for c in caps if c.get("discovery_status") == status]
+    if concern:
+        caps = [c for c in caps if concern in c.get("addressed_concerns", [])]
 
     lines: List[str] = [
         f"# Harness Inventory: `{inv.get('project_id')}`",
@@ -1107,15 +1215,22 @@ def format_inventory_markdown(
     for cat, cov in inv.get("category_coverage", {}).items():
         lines.append(f"- `{cat}`: `{cov}`")
 
+    if inv.get("concern_coverage"):
+        lines.extend(["", "## Concern Coverage (Informational — Not a Deficiency Backlog)"])
+        for cid, cov in inv["concern_coverage"].items():
+            lines.append(f"- `{cid}`: `{cov}`")
+
     lines.extend(["", "## Capabilities"])
     if not caps:
         lines.append("- None matching filter.")
     else:
         for c in caps:
             stale_tag = " [STALE]" if c.get("stale") else ""
+            concerns_s = ", ".join(c.get("addressed_concerns", []))
+            concern_note = f" concerns=[{concerns_s}]" if concerns_s else ""
             lines.append(
                 f"- `{c['capability_id']}` | `{c['category']}` | **{c['name']}** "
                 f"({c['scope']}, discovery=`{c['discovery_status']}`, exec=`{c['execution_verification_status']}`){stale_tag} "
-                f"— `{c['location']}`"
+                f"— `{c['location']}`{concern_note}"
             )
     return "\n".join(lines) + "\n"

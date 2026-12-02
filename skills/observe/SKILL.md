@@ -8,10 +8,26 @@ user-invocable: true
 
 Record meaningful, evidence-backed development incidents into the **active repository's** `.harness-loop/` store without derailing primary software development.
 
+## Project-Scoped Observe Mode Control (Ponytail-Style Toggle)
+
+If the user invokes `/harness-improvement-loop:observe` (or `$observe`) with a mode argument (`status`, `on`, `auto`, `manual`, or `off`), **do NOT capture an incident**—instead run:
+
+```bash
+"${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" mode <status|on|auto|manual|off>
+```
+
+and reply concisely with the updated project-scoped status:
+- `on` / `auto` *(default when freshly installed)*: Auto-eligible observation is **ON** + manual capture works.
+- `manual`: Auto-eligible observation is **OFF**; capture ONLY when the user explicitly asks or invokes `/harness-improvement-loop:observe`.
+- `off`: Observation is **OFF** for this project (until re-enabled with `on`); `audit`, `inventory`, and `improve` remain available.
+
+*(Each Claude Code session start automatically displays the active project's observe status via the lightweight read-only `SessionStart` hook.)*
+
 ## When to Activate (and When NOT To)
 
-- **Activate** when a user reports a post-completion bug, corrects an architectural decision, flags tests passing despite broken behavior, repeats project-specific knowledge across sessions, or when recurring friction/context loss causes significant rework.
-- **Do NOT activate** for ordinary TDD red tests, expected failing checks during active development, transient CLI typos, or speculative best-practice ideas. (Detailed rubric: `references/capture-criteria.md`.)
+- **Respect project mode first**: If the session banner or `hil mode` reports `observe_mode=manual` or `off`, **do NOT auto-invoke** this skill.
+- **Activate** (when `observe_mode=auto` or explicitly invoked by the user) when a user reports a post-completion bug, corrects an architectural decision, flags tests passing despite broken behavior, repeats project-specific knowledge across sessions, or when recurring friction, context/compaction loss, or observable agent performance degradation causes significant rework.
+- **Do NOT activate** for ordinary TDD red tests, expected failing checks during active development, transient CLI typos, or speculative best-practice ideas. (Detailed rubric & taxonomy: `references/capture-criteria.md`.)
 
 ## Hard Guardrails
 
@@ -48,12 +64,15 @@ Resolve the `hil` command cleanly:
      --evidence "<compact command/log/file:line reference>" \
      --existing-harness "<existing test/skill/doc that should have helped>" \
      --hypothesis "<unverified explanation>" \
-     --gap <unknown|inadequate_runtime_verification|missing_architectural_constraint|...> \
+     --gap <unknown|unclassified|inadequate_runtime_verification|compaction_or_context_rot|...> \
+     --concern <concern_id|unclassified> \
+     --failure-mode <failure_mode_id|unclassified> \
+     --invocation-source <auto|manual> \
      --root-cause-status hypothesis
    ```
-   *(If `CLAUDE_PLUGIN_ROOT` is unset and `hil` is on PATH, run `hil capture ...`.)*
+   *(Pass `--invocation-source auto` when self-triggered without an explicit user request so `hil` deterministically enforces `manual`/`off` project modes; pass `manual` when explicitly requested by the user. Pass multiple `--concern` / `--failure-mode` flags when applicable, or leave `unclassified` / `unknown` for ambiguous observations. Query slices on demand via `hil taxonomy --concerns`, `hil taxonomy --failure-modes`, or `hil taxonomy --degradation`. If `CLAUDE_PLUGIN_ROOT` is unset and `hil` is on PATH, run `hil capture ...`.)*
 3. Confirm the saved `INC-*` ID in one concise line and immediately resume the primary coding task.
 
 ## Level 3 Reference (Load Only When Needed)
 
-- Signal-vs-noise rubric, classification taxonomy & epistemic rules: `references/capture-criteria.md`
+- Signal-vs-noise rubric, extensible concern/failure-mode taxonomy, agent degradation rules & epistemic guards: `references/capture-criteria.md`

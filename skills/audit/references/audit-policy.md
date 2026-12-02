@@ -44,3 +44,21 @@ When auditing `resource_inefficiency` / `excessive_complexity_or_cost` incidents
    - Every resource optimization proposal (especially `model_or_effort_guidance`) must explicitly state how task correctness/output quality will be verified.
 3. **Out of scope for MVP (do NOT propose)**:
    - Automatic model routing, external monitoring services, continuous telemetry collection, hard budget enforcement, or bypassing provider limits / reading auth secrets. Reuse native provider visibility (`/cost`, `/context`, `/compact`, `/resume`) and local `hil measure`.
+
+## 5. Agent Performance Degradation & Taxonomy Audit Policy
+
+When auditing `agent_degradation` incidents or multi-concern/multi-failure-mode clusters:
+
+1. **Separate observed behavior from root causes**:
+   - Review `degradation_observations` in `hil audit` as factual behavioral signals, not proof of model decay.
+   - Require checking alternative explanations (`context`, `tooling`, `instructions`, `environment`, `task_complexity`, `model_configuration`, `ordinary_output_variability`) before attributing a verified root cause to model regression/limitation.
+2. **Respect unclassified and uncertain incidents**:
+   - Never force ambiguous `unclassified` or `uncertain` observations into predefined categories just to build a cluster. Keep them visible until concrete evidence accumulates, or define an extensible `custom:<slug>` tag if a recurring local pattern emerges.
+3. **Manual-only degradation interventions in MVP (lowest-cost first)**:
+   - Prefer lightweight, human-approved workflow/harness interventions before model escalation:
+     - `checkpoint_or_handoff_workflow` (durable progress/handoff state)
+     - `context_refresh_workflow` or `fresh_session_protocol` (resetting degraded/polluted context)
+     - `strategy_change_guardrail` or `retry_or_stopping_guardrail` (breaking ineffective retry loops)
+     - `independent_verification_gate` (preventing premature completion or test tampering)
+     - `model_escalation_guidance` (only after ruling out cheaper context/tooling/instruction/verification fixes)
+   - **Out of scope for MVP (do NOT propose)**: automatic execution of degradation interventions (auto-escalation, automatic session resets), automated agent intelligence scoring, or speculative monitoring subsystems.

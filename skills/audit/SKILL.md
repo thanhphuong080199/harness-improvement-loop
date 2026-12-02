@@ -26,8 +26,9 @@ Inspect the **active repository's** `.harness-loop/` incident history alongside 
    *(Use `hil audit` if `CLAUDE_PLUGIN_ROOT` is unset and `hil` is on PATH.)*
 2. Read `references/audit-policy.md` before forming recommendations.
 3. Inspect:
-   - `recurring_patterns` (`>= 2` incidents sharing a gap, category, or component) vs isolated 1-off defects.
-   - `inventory_summary` (persisted `CAP-*` baseline, stale/unverified capabilities) AND live `existing_harness` inventory.
+   - `recurring_patterns` (`>= 2` incidents sharing a failure mode, concern, gap, category, or component) vs isolated 1-off defects.
+   - `taxonomy_summary` (multi-label concerns/failure modes, `unclassified_or_uncertain_incidents` — never force premature categories — and `degradation_observations` showing whether non-model alternative explanations were checked).
+   - `inventory_summary` (persisted `CAP-*` baseline, `concern_coverage`, stale/unverified capabilities) AND live `existing_harness` inventory.
    - Classify each incident's harness relationship using the inventory before proposing anything new:
      1. Missing capability
      2. Existing capability that was **not discovered**

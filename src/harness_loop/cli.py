@@ -47,19 +47,31 @@ from .models import (
     TASK_COMPLEXITIES,
     TASK_OUTCOMES,
     ValidationError,
+    build_degradation_evidence,
     build_resource_evidence,
+    build_taxonomy_tags,
     new_improvement,
     new_incident,
     utc_now_iso,
 )
 from .store import (
+    INVOCATION_SOURCES,
     DuplicateIncidentError,
+    ObserveModeBlockedError,
     ProjectStore,
     SensitiveDataError,
     StoreError,
     _atomic_write_json,
     inspect_workspace,
     resolve_project_root,
+)
+from .taxonomy import (
+    DEGRADATION_CANDIDATE_INTERVENTIONS,
+    DEGRADATION_SIGNALS,
+    SESSION_STAGES,
+    TAXONOMY_CONFIDENCE_LEVELS,
+    format_taxonomy_markdown,
+    get_taxonomy_snapshot,
 )
 
 
@@ -80,6 +92,30 @@ def _cmd_init(args: argparse.Namespace) -> int:
     else:
         print(f"Initialized Harness Improvement Loop store at {store.store_dir} (project_id={meta['project_id']})")
     return 0
+
+
+def _parse_alt_explanations(raw_items: Optional[List[str]]) -> List[dict]:
+    parsed: List[dict] = []
+    for item in raw_items or []:
+        if ":" not in item:
+            raise ValidationError(
+                f"Invalid --alt-explanation '{item}'. Expected format '<domain>:<note>', "
+                f"e.g. 'context:180k tokens with stale logs'."
+            )
+        domain, note = item.split(":", 1)
+        parsed.append({"domain": domain.strip(), "note": note.strip()})
+    return parsed
+
+
+def _parse_optional_bool(val: Optional[str]) -> Optional[bool]:
+    if val is None:
+        return None
+    low = val.strip().lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    raise ValidationError(f"Invalid boolean '{val}'. Expected 'true' or 'false'.")
 
 
 def _cmd_capture(args: argparse.Namespace) -> int:
@@ -131,6 +167,29 @@ def _cmd_capture(args: argparse.Namespace) -> int:
         else None
     )
 
+    has_deg = any(
+        [
+            args.degradation_behavior,
+            args.degradation_details,
+            args.session_stage,
+            args.compaction_occurred is not None,
+            args.alt_explanation,
+            args.candidate_intervention,
+        ]
+    )
+    degradation_evidence = (
+        build_degradation_evidence(
+            observed_behaviors=args.degradation_behavior,
+            observable_details=args.degradation_details or "",
+            session_stage=args.session_stage or "unknown",
+            compaction_occurred=_parse_optional_bool(args.compaction_occurred),
+            alternative_explanations_considered=_parse_alt_explanations(args.alt_explanation),
+            candidate_interventions=args.candidate_intervention,
+        )
+        if has_deg
+        else None
+    )
+
     rec = new_incident(
         project_id=project_id,
         coding_agent=args.agent,
@@ -152,11 +211,18 @@ def _cmd_capture(args: argparse.Namespace) -> int:
         related_incidents=args.related,
         harness_engineering_concepts=args.concept,
         resource_evidence=resource_evidence,
+        concerns=args.concern,
+        failure_modes=args.failure_mode,
+        taxonomy_confidence=args.taxonomy_confidence,
+        taxonomy_notes=args.taxonomy_note or "",
+        degradation_evidence=degradation_evidence,
     )
     saved, similar = store.save_incident(
         rec,
         redact=args.redact,
         force_new=args.force_new,
+        invocation_source=args.invocation_source,
+        allow_when_off=args.allow_when_off,
     )
     if args.json:
         _print_json({"saved": saved, "related_candidates": similar})
@@ -167,6 +233,58 @@ def _cmd_capture(args: argparse.Namespace) -> int:
         if similar:
             print("  Linked similar incidents: " + ", ".join(m["incident_id"] for m in similar[:3]))
     return 0
+
+
+def _merge_taxonomy_updates(
+    rec: dict,
+    *,
+    concerns: Optional[List[str]] = None,
+    failure_modes: Optional[List[str]] = None,
+    confidence: Optional[str] = None,
+    notes: Optional[str] = None,
+) -> None:
+    if not any([concerns, failure_modes, confidence, notes is not None]):
+        return
+    existing = rec.get("taxonomy") if isinstance(rec.get("taxonomy"), dict) else build_taxonomy_tags()
+    cur_concerns = [c for c in existing.get("concerns", []) if c not in ("unclassified", "unknown")] if concerns else list(existing.get("concerns", []))
+    for cid in concerns or []:
+        s = cid.strip()
+        if s and s not in cur_concerns:
+            cur_concerns.append(s)
+    cur_modes = [m for m in existing.get("failure_modes", []) if m not in ("unclassified", "unknown")] if failure_modes else list(existing.get("failure_modes", []))
+    for fmid in failure_modes or []:
+        s = fmid.strip()
+        if s and s not in cur_modes:
+            cur_modes.append(s)
+    rec["taxonomy"] = build_taxonomy_tags(
+        concerns=cur_concerns,
+        failure_modes=cur_modes,
+        classification_confidence=confidence or existing.get("classification_confidence"),
+        notes=notes if notes is not None else existing.get("notes", ""),
+    )
+
+
+def _merge_degradation_updates(
+    rec: dict,
+    *,
+    alt_explanations: Optional[List[str]] = None,
+    candidate_interventions: Optional[List[str]] = None,
+) -> None:
+    if not alt_explanations and not candidate_interventions:
+        return
+    deg = rec.get("degradation_evidence")
+    if not isinstance(deg, dict):
+        raise ValidationError(
+            "Cannot append degradation explanations/interventions to an incident without existing "
+            "'degradation_evidence'. Capture concrete observed behaviors first."
+        )
+    parsed_alts = _parse_alt_explanations(alt_explanations)
+    deg.setdefault("alternative_explanations_considered", []).extend(parsed_alts)
+    deg.setdefault("candidate_interventions", [])
+    for inv in candidate_interventions or []:
+        s = inv.strip()
+        if s and s not in deg["candidate_interventions"]:
+            deg["candidate_interventions"].append(s)
 
 
 def _cmd_append(args: argparse.Namespace) -> int:
@@ -185,6 +303,12 @@ def _cmd_append(args: argparse.Namespace) -> int:
         for rel in args.related or []:
             if rel not in rec["links"]["related_incidents"]:
                 rec["links"]["related_incidents"].append(rel)
+        _merge_taxonomy_updates(rec, concerns=args.concern, failure_modes=args.failure_mode)
+        _merge_degradation_updates(
+            rec,
+            alt_explanations=args.alt_explanation,
+            candidate_interventions=args.candidate_intervention,
+        )
 
     updated = store.update_incident(args.incident_id, _mutate, redact=args.redact)
     if args.json:
@@ -216,6 +340,18 @@ def _cmd_update(args: argparse.Namespace) -> int:
             for h in args.hypothesis:
                 if h not in rec["analysis"]["hypotheses"]:
                     rec["analysis"]["hypotheses"].append(h)
+        _merge_taxonomy_updates(
+            rec,
+            concerns=args.concern,
+            failure_modes=args.failure_mode,
+            confidence=args.taxonomy_confidence,
+            notes=args.taxonomy_note,
+        )
+        _merge_degradation_updates(
+            rec,
+            alt_explanations=args.alt_explanation,
+            candidate_interventions=args.candidate_intervention,
+        )
 
     updated = store.update_incident(args.incident_id, _mutate, redact=args.redact)
     if args.json:
@@ -230,7 +366,12 @@ def _cmd_update(args: argparse.Namespace) -> int:
 
 def _cmd_list(args: argparse.Namespace) -> int:
     store = _store_from_args(args)
-    items = store.list_incidents(status=args.status, category=args.category)
+    items = store.list_incidents(
+        status=args.status,
+        category=args.category,
+        concern=args.concern,
+        failure_mode=args.failure_mode,
+    )
     compact = [
         {
             "incident_id": i["incident_id"],
@@ -239,6 +380,8 @@ def _cmd_list(args: argparse.Namespace) -> int:
             "severity": i["severity"],
             "category": i["category"],
             "classification": i["classification"],
+            "concerns": (i.get("taxonomy") or {}).get("concerns", ["unclassified"]),
+            "failure_modes": (i.get("taxonomy") or {}).get("failure_modes", ["unclassified"]),
             "gap": i["analysis"]["suspected_harness_gap"],
             "root_cause_status": i["analysis"]["root_cause_status"],
             "symptom": i["facts"]["user_reported_symptom"],
@@ -301,6 +444,8 @@ def _cmd_improve_propose(args: argparse.Namespace) -> int:
         priority=args.priority,
         remaining_uncertainty=args.uncertainty or "",
         harness_engineering_concepts=args.concept,
+        target_concerns=args.concern,
+        target_failure_modes=args.failure_mode,
     )
     saved = store.save_improvement(rec, redact=args.redact)
     warnings = evaluate_proposal_proportion(saved, store.list_incidents())
@@ -579,11 +724,16 @@ def _cmd_inventory_show(args: argparse.Namespace) -> int:
             caps = [c for c in caps if c.get("category") == args.category]
         if args.status:
             caps = [c for c in caps if c.get("discovery_status") == args.status]
+        if args.concern:
+            caps = [c for c in caps if args.concern in c.get("addressed_concerns", [])]
         out = dict(inv)
         out["capabilities"] = caps
         _print_json(out)
     else:
-        print(format_inventory_markdown(inv, category=args.category, status=args.status), end="")
+        print(
+            format_inventory_markdown(inv, category=args.category, status=args.status, concern=args.concern),
+            end="",
+        )
     return 0
 
 
@@ -609,6 +759,7 @@ def _cmd_inventory_update(args: argparse.Namespace) -> int:
         execution_verification_status=args.exec_status,
         add_limitations=args.limitation,
         add_effectiveness=args.effectiveness,
+        add_concerns=args.add_concern,
     )
     if args.json:
         _print_json(updated)
@@ -617,6 +768,131 @@ def _cmd_inventory_update(args: argparse.Namespace) -> int:
             f"Updated {updated['capability_id']}: discovery={updated['discovery_status']}, "
             f"exec={updated['execution_verification_status']}"
         )
+    return 0
+
+
+def _cmd_taxonomy(args: argparse.Namespace) -> int:
+    if args.all:
+        section = "all"
+    elif args.concerns:
+        section = "concerns"
+    elif args.failure_modes:
+        section = "failure_modes"
+    elif args.degradation:
+        section = "degradation"
+    else:
+        section = "summary"
+
+    if args.json:
+        _print_json(get_taxonomy_snapshot(section=section, concern_filter=args.concern))
+    else:
+        print(format_taxonomy_markdown(section=section, concern_filter=args.concern), end="")
+    return 0
+
+
+def _format_observe_status_line(info: dict) -> str:
+    mode = info["mode"]
+    pid = info["project_id"]
+    if mode == "auto":
+        return (
+            f"[harness-improvement-loop] observe: ON (auto) — project: {pid} "
+            f"(toggle: /harness-improvement-loop:observe off|manual|on)"
+        )
+    if mode == "manual":
+        return (
+            f"[harness-improvement-loop] observe: MANUAL-ONLY (auto off) — project: {pid} "
+            f"(toggle: /harness-improvement-loop:observe on|off)"
+        )
+    return (
+        f"[harness-improvement-loop] observe: OFF — project: {pid} "
+        f"(enable: /harness-improvement-loop:observe on)"
+    )
+
+
+def _format_observe_additional_context(info: dict) -> str:
+    mode = info["mode"]
+    pid = info["project_id"]
+    if mode == "auto":
+        return (
+            f"Harness Improvement Loop project observe_mode=auto (ON) for '{pid}'. "
+            f"Auto-eligible observation is enabled for meaningful failures, human corrections, "
+            f"verification gaps, resource inefficiency, or observable agent degradation "
+            f"(never ordinary TDD red tests or routine typos). When auto-capturing without an explicit "
+            f"user request, pass `--invocation-source auto` to `hil capture`."
+        )
+    if mode == "manual":
+        return (
+            f"Harness Improvement Loop project observe_mode=manual (AUTO OFF) for '{pid}'. "
+            f"Do NOT auto-invoke observe or auto-capture incidents during coding; "
+            f"capture ONLY when the user explicitly invokes `/harness-improvement-loop:observe` or asks to record an incident."
+        )
+    return (
+        f"Harness Improvement Loop project observe_mode=off (OFF) for '{pid}'. "
+        f"Do NOT auto-invoke observe or capture incidents in this project unless the user re-enables observe "
+        f"(`/harness-improvement-loop:observe on` or `hil mode on`)."
+    )
+
+
+def _cmd_mode(args: argparse.Namespace) -> int:
+    store = _store_from_args(args)
+    target = (args.value or "status").strip().lower()
+    if target == "status":
+        info = store.get_observe_mode()
+    else:
+        info = store.set_observe_mode(target)
+    if args.json:
+        _print_json(info)
+    else:
+        print(_format_observe_status_line(info))
+    return 0
+
+
+def _read_hook_stdin_cwd() -> Optional[str]:
+    if sys.stdin is None or sys.stdin.isatty():
+        return None
+    try:
+        raw = sys.stdin.read()
+    except OSError:
+        return None
+    if not raw or not raw.strip():
+        return None
+    try:
+        payload = json.loads(raw)
+        if isinstance(payload, dict) and isinstance(payload.get("cwd"), str) and payload["cwd"].strip():
+            return payload["cwd"].strip()
+    except json.JSONDecodeError:
+        return None
+    return None
+
+
+def _cmd_session_start(args: argparse.Namespace) -> int:
+    """Lightweight read-only SessionStart hook handler: announces project observe status without creating `.harness-loop/`."""
+    explicit_root = args.root or _read_hook_stdin_cwd()
+    ws = inspect_workspace(explicit_root)
+    if not ws["workspace_safe_for_writes"]:
+        # Never block or crash session startup if invoked inside a plugin cache directory.
+        msg = "[harness-improvement-loop] observe: INACTIVE (non-project plugin directory)"
+        if args.plain:
+            print(msg)
+        else:
+            _print_json({"systemMessage": msg})
+        return 0
+
+    store = ProjectStore(Path(ws["active_workspace"]))
+    info = store.get_observe_mode()
+    banner = _format_observe_status_line(info)
+    if args.plain:
+        print(banner)
+        return 0
+
+    hook_output = {
+        "systemMessage": banner,
+        "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": _format_observe_additional_context(info),
+        },
+    }
+    _print_json(hook_output)
     return 0
 
 
@@ -678,6 +954,29 @@ def build_parser() -> argparse.ArgumentParser:
         "--value-vs-cost",
         help="Why resource consumption was disproportionate to task complexity, quality, and value",
     )
+    # Optional multi-label taxonomy flags (supports multiple concerns/failure modes + unclassified/unknown/custom:<slug>)
+    sp_cap.add_argument("--concern", action="append", help="Related concern ID (repeatable; supports unclassified/unknown/custom:<slug>)")
+    sp_cap.add_argument("--failure-mode", action="append", help="Observed failure mode ID (repeatable; supports unclassified/unknown/custom:<slug>)")
+    sp_cap.add_argument("--taxonomy-confidence", choices=TAXONOMY_CONFIDENCE_LEVELS)
+    sp_cap.add_argument("--taxonomy-note", help="Optional note explaining classification uncertainty or ambiguity")
+    # Optional Agent Performance Degradation evidence flags (facts separate from root causes; manual proposals only)
+    sp_cap.add_argument("--degradation-behavior", action="append", choices=DEGRADATION_SIGNALS, help="Observable degradation signal (repeatable)")
+    sp_cap.add_argument("--degradation-details", help="Factual details of observed degradation behavior")
+    sp_cap.add_argument("--session-stage", choices=SESSION_STAGES, help="Session stage when degradation was observed")
+    sp_cap.add_argument("--compaction-occurred", choices=("true", "false"), help="Whether context compaction occurred before degradation")
+    sp_cap.add_argument("--alt-explanation", action="append", help="Alternative explanation investigated, formatted '<domain>:<note>' (repeatable)")
+    sp_cap.add_argument("--candidate-intervention", action="append", choices=DEGRADATION_CANDIDATE_INTERVENTIONS, help="Human-reviewable candidate intervention (manual-only in MVP; repeatable)")
+    sp_cap.add_argument(
+        "--invocation-source",
+        default="manual",
+        choices=INVOCATION_SOURCES,
+        help="Whether capture was auto-triggered by the agent ('auto') or explicitly requested by the user ('manual')",
+    )
+    sp_cap.add_argument(
+        "--allow-when-off",
+        action="store_true",
+        help="Explicitly allow a one-off manual capture even if project observe_mode is 'off'",
+    )
     sp_cap.add_argument("--redact", action="store_true", help="Automatically redact detected secrets")
     sp_cap.add_argument("--force-new", action="store_true", help="Create new incident even if similar exists")
     sp_cap.add_argument("--json", action="store_true")
@@ -691,6 +990,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp_app.add_argument("--hypothesis", action="append")
     sp_app.add_argument("--existing-harness", action="append")
     sp_app.add_argument("--related", action="append")
+    sp_app.add_argument("--concern", action="append")
+    sp_app.add_argument("--failure-mode", action="append")
+    sp_app.add_argument("--alt-explanation", action="append")
+    sp_app.add_argument("--candidate-intervention", action="append", choices=DEGRADATION_CANDIDATE_INTERVENTIONS)
     sp_app.add_argument("--redact", action="store_true")
     sp_app.add_argument("--json", action="store_true")
     sp_app.set_defaults(func=_cmd_append)
@@ -706,6 +1009,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp_upd.add_argument("--root-cause")
     sp_upd.add_argument("--root-cause-evidence", action="append")
     sp_upd.add_argument("--hypothesis", action="append")
+    sp_upd.add_argument("--concern", action="append")
+    sp_upd.add_argument("--failure-mode", action="append")
+    sp_upd.add_argument("--taxonomy-confidence", choices=TAXONOMY_CONFIDENCE_LEVELS)
+    sp_upd.add_argument("--taxonomy-note")
+    sp_upd.add_argument("--alt-explanation", action="append")
+    sp_upd.add_argument("--candidate-intervention", action="append", choices=DEGRADATION_CANDIDATE_INTERVENTIONS)
     sp_upd.add_argument("--redact", action="store_true")
     sp_upd.add_argument("--json", action="store_true")
     sp_upd.set_defaults(func=_cmd_update)
@@ -715,6 +1024,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp_list.add_argument("--root")
     sp_list.add_argument("--status", choices=INCIDENT_RESOLUTION_STATUSES)
     sp_list.add_argument("--category", choices=INCIDENT_CATEGORIES)
+    sp_list.add_argument("--concern", help="Filter incidents by taxonomy concern ID")
+    sp_list.add_argument("--failure-mode", help="Filter incidents by taxonomy failure mode ID")
     sp_list.add_argument("--json", action="store_true")
     sp_list.set_defaults(func=_cmd_list)
 
@@ -752,6 +1063,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp_ip.add_argument("--priority", default="medium", choices=PRIORITY_LEVELS)
     sp_ip.add_argument("--uncertainty")
     sp_ip.add_argument("--concept", action="append")
+    sp_ip.add_argument("--concern", action="append", help="Target taxonomy concern ID (repeatable)")
+    sp_ip.add_argument("--failure-mode", action="append", help="Target taxonomy failure mode ID (repeatable)")
     sp_ip.add_argument("--redact", action="store_true")
     sp_ip.add_argument("--json", action="store_true")
     sp_ip.set_defaults(func=_cmd_improve_propose)
@@ -871,6 +1184,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_ishow.add_argument("--root")
     sp_ishow.add_argument("--category", choices=CAPABILITY_CATEGORIES)
     sp_ishow.add_argument("--status", choices=DISCOVERY_STATUSES)
+    sp_ishow.add_argument("--concern", help="Filter capabilities by addressed taxonomy concern ID")
     sp_ishow.add_argument("--json", action="store_true")
     sp_ishow.set_defaults(func=_cmd_inventory_show)
 
@@ -887,8 +1201,38 @@ def build_parser() -> argparse.ArgumentParser:
     sp_iupd.add_argument("--exec-status", choices=EXECUTION_VERIFICATION_STATUSES)
     sp_iupd.add_argument("--limitation", action="append")
     sp_iupd.add_argument("--effectiveness", action="append")
+    sp_iupd.add_argument("--add-concern", action="append", help="Add addressed taxonomy concern ID (repeatable)")
     sp_iupd.add_argument("--json", action="store_true")
     sp_iupd.set_defaults(func=_cmd_inventory_update)
+
+    # taxonomy (progressive on-demand reference lookup)
+    sp_tax = sub.add_parser("taxonomy", help="Inspect the extensible Concern & Failure-Mode Taxonomy progressively")
+    sp_tax.add_argument("--concerns", action="store_true", help="List concern domains and IDs")
+    sp_tax.add_argument("--failure-modes", action="store_true", help="List failure modes (optionally filtered by --concern)")
+    sp_tax.add_argument("--concern", help="Filter failure modes by concern ID")
+    sp_tax.add_argument("--degradation", action="store_true", help="Show observable degradation signals, alternative explanations, and manual-only interventions")
+    sp_tax.add_argument("--all", action="store_true", help="Show complete taxonomy")
+    sp_tax.add_argument("--json", action="store_true")
+    sp_tax.set_defaults(func=_cmd_taxonomy)
+
+    # mode (per-project Ponytail-style observe mode toggle: on/auto | manual | off | status)
+    sp_mode = sub.add_parser("mode", help="Get or set project-scoped observe mode (status, on/auto, manual, off)")
+    sp_mode.add_argument(
+        "value",
+        nargs="?",
+        default="status",
+        choices=("status", "on", "auto", "manual", "manual-only", "off"),
+        help="Mode to inspect or set for this project (default when unset: auto/on)",
+    )
+    sp_mode.add_argument("--root", help="Project root directory")
+    sp_mode.add_argument("--json", action="store_true")
+    sp_mode.set_defaults(func=_cmd_mode)
+
+    # session-start (lightweight read-only SessionStart hook handler)
+    sp_ss = sub.add_parser("session-start", help="Emit lightweight read-only SessionStart observe status banner")
+    sp_ss.add_argument("--root", help="Project root directory (defaults to hook stdin cwd or current directory)")
+    sp_ss.add_argument("--plain", action="store_true", help="Print plain status line instead of Claude Code hook JSON")
+    sp_ss.set_defaults(func=_cmd_session_start)
 
     return p
 
@@ -898,7 +1242,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (ValidationError, SensitiveDataError, DuplicateIncidentError, StoreError, FileNotFoundError, ValueError) as exc:
+    except (
+        ValidationError,
+        SensitiveDataError,
+        DuplicateIncidentError,
+        ObserveModeBlockedError,
+        StoreError,
+        FileNotFoundError,
+        ValueError,
+    ) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 

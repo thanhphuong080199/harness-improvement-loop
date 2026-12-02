@@ -2,6 +2,22 @@
 
 Load this reference when invoking the `hil` CLI directly.
 
+## Project-Scoped Observe Mode & Session Status
+
+```bash
+# Inspect current project's observe mode (read-only; defaults to 'auto'/ON without creating .harness-loop/)
+hil mode
+hil mode status
+
+# Toggle project-scoped observe mode (persisted in <project_root>/.harness-loop/project.json)
+hil mode on       # alias for 'auto': auto-eligible observation ON + manual capture
+hil mode manual   # auto-eligible observation OFF; only explicit user-requested captures allowed
+hil mode off      # observation OFF for this project (audit/inventory/improve stay available)
+
+# Preview SessionStart banner
+hil session-start --plain
+```
+
 ## Incident Commands
 
 ```bash
@@ -85,10 +101,47 @@ hil inventory init
 hil inventory init --include-user
 
 # Show, filter, inspect, refresh (preserves stable CAP-* IDs), and record verification updates
-hil inventory show [--category resource_management] [--status present]
+hil inventory show [--category resource_management] [--concern context_management] [--status present]
 hil inventory inspect CAP-res-1234abcd
 hil inventory refresh
-hil inventory update CAP-tool-1234abcd --exec-status verified_passing --effectiveness "Caught lint errors in 3 PRs"
+hil inventory update CAP-tool-1234abcd --exec-status verified_passing --add-concern tool_and_environment_contracts --effectiveness "Caught lint errors in 3 PRs"
+```
+
+## Progressive Taxonomy Lookup & Agent Degradation Capture
+
+```bash
+# Load only the taxonomy slice needed on demand (zero startup overhead)
+hil taxonomy
+hil taxonomy --concerns
+hil taxonomy --failure-modes --concern context_management
+hil taxonomy --degradation
+
+# Capture an agent performance degradation incident (facts separate from root causes; manual proposals only)
+hil capture \
+  --agent claude-code --trigger human_correction_post_compaction \
+  --category agent_degradation --classification unverified_hypothesis \
+  --concern context_management --concern behavioral_and_execution_reliability \
+  --failure-mode compaction_loss --failure-mode requirement_omission_or_override \
+  --symptom "After compaction, agent re-introduced deprecated v1 field we explicitly excluded" \
+  --expected "Preserve excluded-field constraint across compaction boundary" \
+  --actual "Re-added field and repeated an earlier rejected migration attempt" \
+  --degradation-behavior post_compaction_information_loss \
+  --degradation-behavior repeatedly_ignoring_requirements \
+  --session-stage post_compaction --compaction-occurred true \
+  --alt-explanation "context:Compaction summary dropped earlier constraint from turn 6" \
+  --alt-explanation "instructions:Constraint existed only in chat, not in a durable checkpoint file" \
+  --candidate-intervention checkpointing --candidate-intervention fresh_session \
+  --hypothesis "Auto-compaction omitted chat-only constraint" \
+  --gap compaction_or_context_rot --root-cause-status hypothesis
+
+# Capture an ambiguous/unclassified incident without forcing a predefined bucket
+hil capture \
+  --agent codex --trigger manual \
+  --category unclassified --classification unclassified --gap unclassified \
+  --concern unclassified --failure-mode unknown --taxonomy-confidence uncertain \
+  --taxonomy-note "Ambiguous flaky failure during concurrent test run; needs another observation" \
+  --symptom "Intermittent failure with no clear reproduction" \
+  --expected "Consistent test outcome" --actual "Failed once then passed"
 ```
 
 ## Resource Incident Evidence Flags (Optional on `hil capture`)
@@ -111,8 +164,11 @@ hil capture \
 
 ## Allowed Enums
 
-- `--category`: `runtime_bug`, `architectural_correction`, `requirement_misunderstanding`, `significant_rework`, `verification_gap`, `convention_violation`, `missing_tool_or_inspection`, `recurring_env_issue`, `repeated_knowledge`, `context_loss`, `excessive_complexity_or_cost`, `resource_inefficiency`, `other`
-- `--classification`: `ordinary_software_defect`, `coding_agent_mistake`, `missing_harness_capability`, `deficient_existing_harness`, `environmental_limitation`, `model_capability_limitation`, `unclear_or_changing_requirement`, `unverified_hypothesis`
-- `--gap`: `none`, `missing_project_knowledge`, `poor_context_discovery`, `missing_developer_tool`, `missing_architectural_constraint`, `insufficient_test_coverage`, `inadequate_runtime_verification`, `poor_error_feedback`, `ineffective_skill`, `missing_checkpoint_or_handoff`, `excessive_context_consumption`, `conflicting_instructions`, `inappropriate_model_selection`, `redundant_context_or_research`, `unnecessary_skill_activation`, `excessive_subagent_usage`, `unbounded_retry_loop`, `expensive_verification_workflow`, `missing_resource_visibility`, `unknown`
+- `--category`: `runtime_bug`, `architectural_correction`, `requirement_misunderstanding`, `significant_rework`, `verification_gap`, `convention_violation`, `missing_tool_or_inspection`, `recurring_env_issue`, `repeated_knowledge`, `context_loss`, `excessive_complexity_or_cost`, `resource_inefficiency`, `agent_degradation`, `unclassified`, `other`
+- `--classification`: `ordinary_software_defect`, `coding_agent_mistake`, `missing_harness_capability`, `deficient_existing_harness`, `environmental_limitation`, `model_capability_limitation`, `unclear_or_changing_requirement`, `unverified_hypothesis`, `unclassified`
+- `--gap`: `none`, `missing_project_knowledge`, `poor_context_discovery`, `missing_developer_tool`, `missing_architectural_constraint`, `insufficient_test_coverage`, `inadequate_runtime_verification`, `poor_error_feedback`, `ineffective_skill`, `missing_checkpoint_or_handoff`, `excessive_context_consumption`, `conflicting_instructions`, `inappropriate_model_selection`, `redundant_context_or_research`, `unnecessary_skill_activation`, `excessive_subagent_usage`, `unbounded_retry_loop`, `expensive_verification_workflow`, `missing_resource_visibility`, `compaction_or_context_rot`, `tool_or_env_contract_gap`, `evaluation_integrity_gap`, `coordination_gap`, `security_or_permission_gap`, `stale_or_poisoned_memory`, `unclassified`, `unknown`
+- `--concern` / `--failure-mode`: repeatable; see `hil taxonomy --concerns` / `hil taxonomy --failure-modes` (plus `unclassified`, `unknown`, `custom:<slug>`)
+- `--degradation-behavior`: `repeatedly_ignoring_requirements`, `losing_original_objective`, `repeating_unsuccessful_approaches`, `increasingly_inconsistent_decisions`, `repair_induced_regressions`, `claiming_completion_without_verification`, `excessive_complexity_without_progress`, `post_compaction_information_loss`, `other_observable_degradation`
+- `--candidate-intervention`: `checkpointing`, `context_refresh`, `fresh_session`, `strategy_change`, `independent_verification`, `model_escalation`, `none` *(manual proposals only in MVP)*
 - `--outcome`: `fix_defect_only`, `improve_existing_capability`, `add_new_capability`, `remove_ineffective_capability`, `experiment_first`, `defer`, `reject`
-- `--intervention-type`: `clarify_requirements`, `improve_documentation`, `regression_test`, `project_cli_tool`, `improve_error_messages`, `executable_architecture_constraint`, `improve_existing_skill`, `remove_conflicting_instructions`, `improve_context_discovery`, `reusable_workflow`, `approval_or_permission_boundary`, `dev_environment_setup`, `remove_harness_complexity`, `targeted_verification_workflow`, `context_or_skill_pruning`, `retry_or_stopping_guardrail`, `checkpoint_or_handoff_workflow`, `model_or_effort_guidance`, `none`, `other`
+- `--intervention-type`: `clarify_requirements`, `improve_documentation`, `regression_test`, `project_cli_tool`, `improve_error_messages`, `executable_architecture_constraint`, `improve_existing_skill`, `remove_conflicting_instructions`, `improve_context_discovery`, `reusable_workflow`, `approval_or_permission_boundary`, `dev_environment_setup`, `remove_harness_complexity`, `targeted_verification_workflow`, `context_or_skill_pruning`, `retry_or_stopping_guardrail`, `checkpoint_or_handoff_workflow`, `context_refresh_workflow`, `fresh_session_protocol`, `strategy_change_guardrail`, `independent_verification_gate`, `model_escalation_guidance`, `model_or_effort_guidance`, `none`, `other`

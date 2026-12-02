@@ -81,11 +81,14 @@ class TestClaudeCodePluginPackaging(unittest.TestCase):
             self.assertEqual(res.returncode, 0, f"Validation failed for {target}:\n{res.stdout}\n{res.stderr}")
             self.assertIn("Validation passed", res.stdout)
 
-    def test_02_skill_activation_policies_and_zero_hooks(self) -> None:
+    def test_02_skill_activation_policies_and_session_start_only_hook(self) -> None:
         pkg = inspect_plugin_package(REPO_ROOT)
         self.assertEqual(pkg["plugin_discovery"]["status"], "pass")
         self.assertEqual(pkg["plugin_discovery"]["plugin_name"], "harness-improvement-loop")
-        self.assertFalse(pkg["plugin_discovery"]["has_hooks"])
+        # Only a lightweight read-only SessionStart banner hook is allowed; zero per-tool hooks
+        self.assertTrue(pkg["plugin_discovery"]["has_hooks"])
+        self.assertEqual(pkg["plugin_discovery"]["hook_events"], ["SessionStart"])
+        self.assertFalse(pkg["plugin_discovery"]["has_per_tool_hooks"])
         self.assertFalse(pkg["plugin_discovery"]["has_mcp_servers"])
 
         self.assertEqual(pkg["skill_discovery"]["status"], "pass")

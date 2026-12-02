@@ -67,9 +67,18 @@ def build_engineering_lesson(
     validation_scope = determine_validation_scope(imp)
     confidence = determine_confidence(validation_scope, len(incidents))
 
-    # Gather original hypotheses and concepts from motivating incidents + improvement
+    # Gather original hypotheses, concepts, and taxonomy concerns/failure modes
     hypotheses: List[str] = []
     concepts: List[str] = list(imp.get("harness_engineering_concepts", []))
+    concerns: List[str] = []
+    failure_modes: List[str] = []
+    imp_tax = imp.get("taxonomy") if isinstance(imp.get("taxonomy"), dict) else {}
+    for cid in imp_tax.get("concerns", []):
+        if cid not in concerns:
+            concerns.append(cid)
+    for fmid in imp_tax.get("failure_modes", []):
+        if fmid not in failure_modes:
+            failure_modes.append(fmid)
     for inc in incidents:
         for h in inc.get("analysis", {}).get("hypotheses", []):
             if h not in hypotheses:
@@ -77,6 +86,13 @@ def build_engineering_lesson(
         for c in inc.get("analysis", {}).get("harness_engineering_concepts", []):
             if c not in concepts:
                 concepts.append(c)
+        inc_tax = inc.get("taxonomy") if isinstance(inc.get("taxonomy"), dict) else {}
+        for cid in inc_tax.get("concerns", []):
+            if cid not in concerns:
+                concerns.append(cid)
+        for fmid in inc_tax.get("failure_modes", []):
+            if fmid not in failure_modes:
+                failure_modes.append(fmid)
 
     val = imp.get("validation", {})
     verification_evidence: List[str] = []
@@ -118,6 +134,10 @@ def build_engineering_lesson(
         "competency_inference_disallowed": True,
         "engineering_problem": imp["problem"]["original_problem"],
         "harness_engineering_concepts": concepts,
+        "taxonomy": {
+            "concerns": concerns or ["unclassified"],
+            "failure_modes": failure_modes or ["unclassified"],
+        },
         "original_hypothesis": "; ".join(hypotheses) if hypotheses else "Not explicitly recorded.",
         "project_context": project_context_summary.strip()
         or f"Project '{project_id}' ({len(incidents)} motivating incident(s)).",

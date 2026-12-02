@@ -27,6 +27,27 @@ LESSONS_DIR = "lessons"
 PROJECT_META_FILE = "project.json"
 LOCK_FILE = ".lock"
 
+OBSERVE_MODES = ("auto", "manual", "off")
+DEFAULT_OBSERVE_MODE = "auto"
+OBSERVE_MODE_ALIASES = {
+    "on": "auto",
+    "auto": "auto",
+    "manual": "manual",
+    "manual-only": "manual",
+    "manual_only": "manual",
+    "off": "off",
+}
+INVOCATION_SOURCES = ("auto", "manual")
+
+
+def normalize_observe_mode(raw: str) -> str:
+    key = str(raw).strip().lower()
+    if key not in OBSERVE_MODE_ALIASES:
+        raise ValidationError(
+            f"Invalid observe mode '{raw}'. Allowed: on/auto, manual, off."
+        )
+    return OBSERVE_MODE_ALIASES[key]
+
 _STOPWORDS: Set[str] = {
     "the", "and", "for", "with", "that", "this", "from", "when", "into", "not", "are",
     "was", "were", "has", "have", "had", "but", "after", "before", "does", "did", "still",
@@ -65,6 +86,27 @@ class DuplicateIncidentError(StoreError):
             f"Use `hil append <INC-ID>` to add evidence to the existing incident, "
             f"or pass --force-new to create a distinct linked incident."
         )
+
+
+class ObserveModeBlockedError(StoreError):
+    """Raised when an incident capture is blocked by the project's observe_mode setting."""
+
+    def __init__(self, mode: str, invocation_source: str, project_id: str) -> None:
+        self.mode = mode
+        self.invocation_source = invocation_source
+        if mode == "off":
+            msg = (
+                f"Observation is turned OFF for project '{project_id}' (observe_mode=off). "
+                f"Enable with `hil mode on` (or `/harness-improvement-loop:observe on`), "
+                f"or pass --allow-when-off for a one-off manual capture."
+            )
+        else:
+            msg = (
+                f"Auto-observation is disabled for project '{project_id}' (observe_mode={mode}, "
+                f"invocation_source={invocation_source}). Only explicit user-invoked captures are allowed; "
+                f"enable auto mode with `hil mode on` (or `/harness-improvement-loop:observe on`)."
+            )
+        super().__init__(msg)
 
 
 def _is_within(path: Path, ancestor: Path) -> bool:
@@ -341,6 +383,41 @@ class ProjectStore:
             return str(_read_json(self.meta_path).get("project_id", derive_project_id(self.project_root)))
         return derive_project_id(self.project_root)
 
+    def get_observe_mode(self) -> Dict[str, Any]:
+        """Read project-scoped observe_mode without initializing `.harness-loop/` (defaults to 'auto')."""
+        mode = DEFAULT_OBSERVE_MODE
+        source = "default"
+        updated_at: Optional[str] = None
+        if self.meta_path.is_file():
+            meta = _read_json(self.meta_path)
+            raw_mode = meta.get("observe_mode")
+            if isinstance(raw_mode, str) and raw_mode.strip().lower() in OBSERVE_MODE_ALIASES:
+                mode = OBSERVE_MODE_ALIASES[raw_mode.strip().lower()]
+                source = "project_config"
+                updated_at = meta.get("observe_mode_updated_at")
+        return {
+            "project_id": self.get_project_id(),
+            "project_root": str(self.project_root),
+            "mode": mode,
+            "auto_eligible": mode == "auto",
+            "manual_allowed": mode in ("auto", "manual"),
+            "source": source,
+            "updated_at": updated_at,
+        }
+
+    def set_observe_mode(self, raw_mode: str) -> Dict[str, Any]:
+        """Persist project-scoped observe_mode ('auto', 'manual', or 'off') in `.harness-loop/project.json`."""
+        mode = normalize_observe_mode(raw_mode)
+        assert_safe_workspace(self.project_root)
+        with self._locked():
+            meta = self.init()
+            now = utc_now_iso()
+            meta["observe_mode"] = mode
+            meta["observe_mode_updated_at"] = now
+            meta["updated_at"] = now
+            _atomic_write_json(self.meta_path, meta)
+        return self.get_observe_mode()
+
     @contextmanager
     def _locked(self) -> Iterator[None]:
         assert_safe_workspace(self.project_root)
@@ -380,6 +457,8 @@ class ProjectStore:
         *,
         status: Optional[str] = None,
         category: Optional[str] = None,
+        concern: Optional[str] = None,
+        failure_mode: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         if not self.incidents_dir.is_dir():
             return []
@@ -389,6 +468,11 @@ class ProjectStore:
             if status and rec.get("resolution_status") != status:
                 continue
             if category and rec.get("category") != category:
+                continue
+            tax = rec.get("taxonomy") if isinstance(rec.get("taxonomy"), dict) else {}
+            if concern and concern not in tax.get("concerns", ["unclassified"]):
+                continue
+            if failure_mode and failure_mode not in tax.get("failure_modes", ["unclassified"]):
                 continue
             records.append(rec)
         records.sort(key=lambda r: (r.get("timestamp", ""), r.get("incident_id", "")))
@@ -433,9 +517,22 @@ class ProjectStore:
         redact: bool = False,
         force_new: bool = False,
         duplicate_threshold: float = 0.50,
+        invocation_source: str = "manual",
+        allow_when_off: bool = False,
     ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-        # True lazy init: validate workspace, secrets, and schema BEFORE creating `.harness-loop/`
+        # True lazy init: validate workspace, observe mode, secrets, and schema BEFORE creating `.harness-loop/`
         assert_safe_workspace(self.project_root)
+        if invocation_source not in INVOCATION_SOURCES:
+            raise ValidationError(
+                f"Invalid invocation_source '{invocation_source}'. Allowed: {', '.join(INVOCATION_SOURCES)}"
+            )
+        mode_info = self.get_observe_mode()
+        cur_mode = mode_info["mode"]
+        if cur_mode == "off" and not allow_when_off:
+            raise ObserveModeBlockedError(cur_mode, invocation_source, mode_info["project_id"])
+        if cur_mode == "manual" and invocation_source == "auto":
+            raise ObserveModeBlockedError(cur_mode, invocation_source, mode_info["project_id"])
+
         guarded = self._guard_secrets(record, redact=redact)
         validate_incident(guarded)
 
