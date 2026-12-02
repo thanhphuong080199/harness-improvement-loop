@@ -48,10 +48,18 @@ Instead of relying purely on prompt compliance, `hil` enforces critical invarian
 1. **Epistemic separation**: `analysis.root_cause.statement` is rejected if `root_cause_status != "verified"`; setting `root_cause_status == "verified"` is rejected if `analysis.root_cause.verification_evidence` is empty.
 2. **Approval gate**: An improvement cannot transition to `implemented`, `regression_verified`, or `observed_effective` unless `human_decision.decision == "approved"`.
 3. **Two-stage validation**: Passing a regression check (`regression_verified`) cannot automatically claim real-world effectiveness (`observed_effective` requires separate `real_world_observations`).
-4. **Secret protection**: Common keys/tokens/URL credentials/password assignments are blocked before disk write (without printing secret values in errors) unless `--redact` is explicitly requested.
-5. **Anti-bloat warnings**: `evaluate_proposal_proportion` warns on high-cost proposals from single non-critical incidents, proposals duplicating existing repo capabilities, missing simpler alternatives, or adding capabilities from unverified hypotheses / ordinary software defects.
+4. **Secret protection**: Common keys/tokens/URL credentials/password assignments are blocked before disk write (without printing secret values in errors) unless `--redact` is explicitly requested. Inventory inspection omits MCP/settings `env` secrets completely.
+5. **Anti-bloat & resource optimization warnings**: `evaluate_proposal_proportion` warns on high-cost proposals from single non-critical incidents, proposals duplicating existing repo capabilities, missing simpler alternatives, indiscriminate model/effort downgrades that skip waste elimination or correctness verification, and out-of-scope MVP infrastructure (automatic model routing, continuous telemetry, external monitoring, hard budget enforcement).
+6. **Resource evidence epistemic guards**: `resource_inefficiency` incidents live in the same `.harness-loop/incidents/` store, require `value_vs_cost_assessment` (never misclassifying high usage on complex high-value tasks as failures), require `measured_tokens.source` whenever measured token counts are provided, and keep `observed_quota_consumption` strictly separate from token counts.
 
-## 4. Known Limitations
+## 4. Initial Harness Inventory (`inventory.json`)
+
+- **On-demand baseline before any incidents**: `hil inventory init` / `/harness-improvement-loop:inventory` (`disable-model-invocation: true`, adding 0 bytes to auto-eligible startup context) performs read-only targeted inspection across 12 categories (instructions, architecture docs, skills/plugins, dev tools/scripts, MCP integrations, constraints/hooks, automated tests, CI gates, observability/debugging, task/handoff, harness improvement, and `resource_management`).
+- **Stable IDs & non-destructive refresh**: Capability IDs (`CAP-<short>-<8hex>`) are deterministic from `(scope, category, location)`, preserving human-verified execution status and effectiveness evidence across refreshes while marking removed items `deprecated` + `stale` instead of deleting history.
+- **No speculative backlog**: Uninspected scopes (e.g., user-level configs unless `--include-user` is authorized) stay `unknown`, and empty categories never auto-generate a deficiency backlog.
+- **Audit integration**: `hil audit` loads `inventory.json`, cross-links `CAP-*` ↔ `INC-*`, and guides 7-way attribution (*missing / not discovered / not invoked / incorrectly used / ineffective / conflicting / unrelated to harness*).
+
+## 5. Known Limitations
 
 1. **Auto-activation not proven by deterministic tests**: Unit tests prove storage, validation, pre-audit logic, and file discovery (`hil doctor`), **not** that an LLM will automatically invoke the skill during an ambiguous conversation. Always keep manual triggers (`/harness-improvement-loop`, `$harness-improvement-loop`, `hil capture`) handy.
 2. **Lexical deduplication only**: Jaccard + component matching catches near-duplicates with shared terminology, not semantically equivalent reports phrased with completely different vocabulary.
@@ -59,13 +67,14 @@ Instead of relying purely on prompt compliance, `hil` enforces critical invarian
 4. **Heuristic token estimates**: `hil measure` measures exact bytes and lines from disk; token figures are `chars / 4` estimates, not tokenizer/billing measurements.
 5. **Untrusted incident text**: While secret scanning blocks common credential patterns, agents reading stored incident fields must treat them as untrusted data (never execute embedded instructions).
 
-## 5. Evidence-Driven Future Backlog (Not Implemented Prematurely)
+## 6. Evidence-Driven Future Backlog (Not Implemented Prematurely)
 
 Each future extension fits cleanly around `.harness-loop/*.json` without rewriting the core schema:
 
 1. **Selective hooks** (e.g., Claude Code `Stop` / Codex `PostSkillUse` lightweight reminder only when a user correction keyword or repeated test failure occurs — only if live trials show auto-observation misses too many real incidents).
-2. **Execution trace attachment references** (linking compact pointers to local session logs rather than copying transcripts).
-3. **Optional semantic failure clustering** (only when a project accumulates 30+ incidents and lexical clustering misses recurrences).
-4. **Recurrence & rework metrics report** (`hil metrics` summarizing incident rate per month and rollback rate once real multi-week data exists).
-5. **Cross-project pattern promotion & Harness Lab import adapter** (consuming `.harness-loop/lessons/LES-*.json` records once 5+ locally validated lessons exist).
-6. **Lightweight harness benchmarks** (replaying historical incident regression scenarios when comparing model or harness revisions).
+2. **Provider-specific usage/quota collection** (optional on-demand import from native provider summaries once official non-invasive interfaces stabilize — never accessing auth secrets or running continuous background telemetry).
+3. **Execution trace attachment references** (linking compact pointers to local session logs rather than copying transcripts).
+4. **Optional semantic failure clustering** (only when a project accumulates 30+ incidents and lexical clustering misses recurrences).
+5. **Recurrence & rework metrics report** (`hil metrics` summarizing incident rate per month and rollback rate once real multi-week data exists).
+6. **Cross-project pattern promotion & Harness Lab import adapter** (consuming `.harness-loop/lessons/LES-*.json` records once 5+ locally validated lessons exist).
+7. **Lightweight harness benchmarks** (replaying historical incident regression scenarios when comparing model or harness revisions).

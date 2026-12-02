@@ -8,9 +8,9 @@ For **Claude Code**, the recommended distribution path is the **native Claude Co
 
 | Provider | Skill Discovery Path | Routing File | Manual Fallback | Verification Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **Claude Code (Native Plugin — Recommended)** | `.claude-plugin/plugin.json` -> `skills/{observe,audit,improve}/SKILL.md` | None required | `/harness-improvement-loop:observe`, `/harness-improvement-loop:audit`, `/harness-improvement-loop:improve` | Manifests + full lifecycle (`install`/`disable`/`enable`/`update`/`uninstall`) **verified** in isolated `HOME` with `claude 2.1.89`; live LLM activation **unverified**. |
-| **OpenAI Codex** | `.agents/skills/{observe,audit,improve}/SKILL.md` | `AGENTS.md` | `$observe`, `$audit`, `$improve` or `hil ...` | File discovery **verified**; live activation **unverified** (CLI not in local PATH). |
-| **Gemini CLI** | `.agents/skills/{observe,audit,improve}/SKILL.md` (shared with Codex) | `GEMINI.md` (optional) | `/skills` or direct `SKILL.md` read / `hil ...` | Feasibility confirmed via Gemini CLI docs; file discovery supported; live activation **unverified**. |
+| **Claude Code (Native Plugin — Recommended)** | `.claude-plugin/plugin.json` -> `skills/{observe,audit,improve,inventory}/SKILL.md` | None required | `/harness-improvement-loop:observe`, `/harness-improvement-loop:audit`, `/harness-improvement-loop:improve`, `/harness-improvement-loop:inventory` | Manifests + full lifecycle (`install`/`disable`/`enable`/`update`/`uninstall`) **verified** in isolated `HOME` with `claude 2.1.89`; live LLM activation **unverified**. |
+| **OpenAI Codex** | `.agents/skills/{observe,audit,improve,inventory}/SKILL.md` | `AGENTS.md` | `$observe`, `$audit`, `$improve`, `$inventory` or `hil ...` | File discovery **verified**; live activation **unverified** (CLI not in local PATH). |
+| **Gemini CLI** | `.agents/skills/{observe,audit,improve,inventory}/SKILL.md` (shared with Codex) | `GEMINI.md` (optional) | `/skills` or direct `SKILL.md` read / `hil ...` | Feasibility confirmed via Gemini CLI docs; file discovery supported; live activation **unverified**. |
 
 ## 2. Optional Convenience: Put `hil` on PATH
 
