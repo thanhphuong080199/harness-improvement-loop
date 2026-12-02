@@ -95,6 +95,8 @@ ROOT_CAUSE_STATUSES = (
 
 SEVERITIES = ("low", "medium", "high", "critical")
 
+INCIDENT_INVOCATION_SOURCES = ("auto", "manual", "unknown")
+
 INCIDENT_RESOLUTION_STATUSES = (
     "open",
     "triaged_no_harness_change",
@@ -491,6 +493,7 @@ def new_incident(
     taxonomy_confidence: Optional[str] = None,
     taxonomy_notes: str = "",
     degradation_evidence: Optional[Dict[str, Any]] = None,
+    invocation_source: str = "manual",
     incident_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     now = utc_now_iso()
@@ -502,6 +505,7 @@ def new_incident(
         "project_id": project_id.strip(),
         "coding_agent": coding_agent.strip(),
         "trigger": trigger.strip(),
+        "invocation_source": invocation_source.strip() or "unknown",
         "category": category.strip(),
         "classification": classification.strip(),
         "severity": severity.strip(),
@@ -575,6 +579,11 @@ def validate_incident(record: Dict[str, Any]) -> None:
         raise ValidationError(
             f"Invalid resolution_status '{record.get('resolution_status')}'. "
             f"Allowed: {', '.join(INCIDENT_RESOLUTION_STATUSES)}"
+        )
+    if "invocation_source" in record and record["invocation_source"] not in INCIDENT_INVOCATION_SOURCES:
+        raise ValidationError(
+            f"Invalid invocation_source '{record['invocation_source']}'. "
+            f"Allowed: {', '.join(INCIDENT_INVOCATION_SOURCES)}"
         )
 
     facts = record.get("facts")

@@ -32,6 +32,7 @@ from .inventory import (
     load_inventory,
     update_capability,
 )
+from .metrics import build_metrics_report, format_metrics_markdown
 from .models import (
     COST_LEVELS,
     HUMAN_DECISIONS,
@@ -216,6 +217,7 @@ def _cmd_capture(args: argparse.Namespace) -> int:
         taxonomy_confidence=args.taxonomy_confidence,
         taxonomy_notes=args.taxonomy_note or "",
         degradation_evidence=degradation_evidence,
+        invocation_source=args.invocation_source,
     )
     saved, similar = store.save_incident(
         rec,
@@ -423,6 +425,16 @@ def _cmd_audit(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_metrics(args: argparse.Namespace) -> int:
+    store = _store_from_args(args)
+    report = build_metrics_report(store)
+    if args.json:
+        _print_json(report)
+    else:
+        print(format_metrics_markdown(report), end="")
+    return 0
+
+
 def _cmd_improve_propose(args: argparse.Namespace) -> int:
     store = _store_from_args(args)
     project_id = store.get_project_id()
@@ -485,6 +497,7 @@ def _cmd_improve_implemented(args: argparse.Namespace) -> int:
 
     def _mutate(rec: dict) -> None:
         rec["status"] = "implemented"
+        rec["implemented_at"] = utc_now_iso()
         if args.note:
             rec["validation"]["remaining_limitations"] = args.note.strip()
 
@@ -1233,6 +1246,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp_ss.add_argument("--root", help="Project root directory (defaults to hook stdin cwd or current directory)")
     sp_ss.add_argument("--plain", action="store_true", help="Print plain status line instead of Claude Code hook JSON")
     sp_ss.set_defaults(func=_cmd_session_start)
+
+    # metrics (read-only repo harness & HIL self-evaluation metrics; 0 LLM calls)
+    sp_met = sub.add_parser("metrics", help="Evaluate repo harness improvement and HIL self-effectiveness (0 LLM calls)")
+    sp_met.add_argument("--root", help="Project root directory")
+    sp_met.add_argument("--json", action="store_true")
+    sp_met.set_defaults(func=_cmd_metrics)
 
     return p
 

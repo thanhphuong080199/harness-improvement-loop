@@ -58,6 +58,10 @@ hil show INC-20261202-a1b2
 # Deterministic pre-audit (clusters, existing harness inventory, anti-bloat checks)
 hil audit
 
+# Deterministic repo harness & HIL self-effectiveness metrics (0 LLM calls, read-only)
+hil metrics
+hil metrics --json
+
 # Propose improvement (always linked to INC-* IDs)
 hil improve propose \
   --incidents INC-20261202-a1b2 INC-20261202-c3d4 \

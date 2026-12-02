@@ -22,6 +22,8 @@ Inspect the **active repository's** `.harness-loop/` incident history alongside 
 1. Run the deterministic pre-audit in the active workspace (0 extra model calls):
    ```bash
    "${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" audit
+   # Optional: inspect repo improvement & HIL self-effectiveness metrics
+   "${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" metrics
    ```
    *(Use `hil audit` if `CLAUDE_PLUGIN_ROOT` is unset and `hil` is on PATH.)*
 2. Read `references/audit-policy.md` before forming recommendations.
