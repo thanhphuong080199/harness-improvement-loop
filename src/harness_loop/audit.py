@@ -190,9 +190,49 @@ def evaluate_proposal_proportion(
 
 def build_pre_audit_report(store: ProjectStore) -> Dict[str, Any]:
     """Generate a compact, evidence-first pre-audit summary without any LLM calls."""
+    from .inventory import load_inventory
+
     incidents = store.list_incidents()
     improvements = store.list_improvements()
     existing_harness = discover_existing_harness(store.project_root)
+    inv = load_inventory(store)
+
+    inventory_summary: Dict[str, Any]
+    if inv:
+        caps = inv.get("capabilities", [])
+        active_caps = [c for c in caps if c.get("discovery_status") != "deprecated"]
+        inventory_summary = {
+            "initialized": True,
+            "refreshed_at": inv.get("refreshed_at"),
+            "inspected_scopes": inv.get("inspected_scopes", []),
+            "total_capabilities": len(caps),
+            "active_capabilities": len(active_caps),
+            "stale_count": sum(1 for c in caps if c.get("stale")),
+            "unverified_execution_count": sum(
+                1 for c in active_caps if c.get("execution_verification_status") == "unverified"
+            ),
+            "category_coverage": inv.get("category_coverage", {}),
+            "capabilities": [
+                {
+                    "capability_id": c["capability_id"],
+                    "category": c["category"],
+                    "name": c["name"],
+                    "location": c["location"],
+                    "scope": c["scope"],
+                    "discovery_status": c["discovery_status"],
+                    "execution_verification_status": c["execution_verification_status"],
+                    "related_incidents": c.get("related_incidents", []),
+                    "stale": bool(c.get("stale")),
+                }
+                for c in active_caps
+            ],
+        }
+    else:
+        inventory_summary = {
+            "initialized": False,
+            "note": "No persisted inventory yet. Run `hil inventory init` to record a reusable project baseline.",
+            "capabilities": [],
+        }
 
     active_incidents = [
         i for i in incidents if i.get("resolution_status") not in ("duplicate", "dismissed")
@@ -329,6 +369,7 @@ def build_pre_audit_report(store: ProjectStore) -> Dict[str, Any]:
         "high_impact_open_incidents": high_impact_open,
         "unresolved_hypotheses": unresolved_hypotheses,
         "existing_harness": existing_harness,
+        "inventory_summary": inventory_summary,
         "improvements": improvement_summary,
     }
 
@@ -360,6 +401,23 @@ def format_pre_audit_markdown(report: Dict[str, Any]) -> str:
             )
     else:
         lines.append("- None.")
+
+    inv_sum = report.get("inventory_summary", {})
+    lines.extend(["", "## Persisted Harness Inventory Baseline"])
+    if inv_sum.get("initialized"):
+        lines.append(
+            f"- Refreshed: {inv_sum.get('refreshed_at')} | scopes={inv_sum.get('inspected_scopes')} | "
+            f"active={inv_sum.get('active_capabilities')}, stale={inv_sum.get('stale_count')}, "
+            f"unverified_exec={inv_sum.get('unverified_execution_count')}"
+        )
+        for cap in inv_sum.get("capabilities", [])[:20]:
+            rel = f" incidents={cap['related_incidents']}" if cap.get("related_incidents") else ""
+            lines.append(
+                f"  - `{cap['capability_id']}` [{cap['category']}] **{cap['name']}** "
+                f"(`{cap['location']}`, exec=`{cap['execution_verification_status']}`){rel}"
+            )
+    else:
+        lines.append(f"- {inv_sum.get('note', 'Not initialized.')}")
 
     eh = report["existing_harness"]
     lines.extend(["", "## Existing Project Harness Inventory"])

@@ -23,6 +23,15 @@ from .install import (
     rollback_installation,
     run_doctor,
 )
+from .inventory import (
+    CAPABILITY_CATEGORIES,
+    DISCOVERY_STATUSES,
+    EXECUTION_VERIFICATION_STATUSES,
+    collect_and_save_inventory,
+    format_inventory_markdown,
+    load_inventory,
+    update_capability,
+)
 from .models import (
     COST_LEVELS,
     HUMAN_DECISIONS,
@@ -494,6 +503,73 @@ def _cmd_workspace(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_inventory_init_or_refresh(args: argparse.Namespace) -> int:
+    store = _store_from_args(args)
+    user_home = Path(args.user_home).expanduser() if args.user_home else None
+    inv = collect_and_save_inventory(
+        store,
+        include_user=args.include_user,
+        user_home=user_home,
+    )
+    if args.json:
+        _print_json(inv)
+    else:
+        print(format_inventory_markdown(inv), end="")
+    return 0
+
+
+def _cmd_inventory_show(args: argparse.Namespace) -> int:
+    store = _store_from_args(args)
+    inv = load_inventory(store)
+    if not inv:
+        raise StoreError("Harness inventory not initialized yet. Run `hil inventory init` first.")
+    if args.json:
+        caps = inv.get("capabilities", [])
+        if args.category:
+            caps = [c for c in caps if c.get("category") == args.category]
+        if args.status:
+            caps = [c for c in caps if c.get("discovery_status") == args.status]
+        out = dict(inv)
+        out["capabilities"] = caps
+        _print_json(out)
+    else:
+        print(format_inventory_markdown(inv, category=args.category, status=args.status), end="")
+    return 0
+
+
+def _cmd_inventory_inspect(args: argparse.Namespace) -> int:
+    store = _store_from_args(args)
+    inv = load_inventory(store)
+    if not inv:
+        raise StoreError("Harness inventory not initialized yet. Run `hil inventory init` first.")
+    for cap in inv.get("capabilities", []):
+        if cap.get("capability_id") == args.capability_id:
+            _print_json(cap)
+            return 0
+    raise StoreError(f"Capability not found: {args.capability_id}")
+
+
+def _cmd_inventory_update(args: argparse.Namespace) -> int:
+    store = _store_from_args(args)
+    updated = update_capability(
+        store,
+        args.capability_id,
+        purpose=args.purpose,
+        discovery_status=args.discovery_status,
+        execution_verification_status=args.exec_status,
+        add_limitations=args.limitation,
+        add_effectiveness=args.effectiveness,
+    )
+    if args.json:
+        _print_json(updated)
+    else:
+        print(
+            f"Updated {updated['capability_id']}: discovery={updated['discovery_status']}, "
+            f"exec={updated['execution_verification_status']}"
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="hil",
@@ -700,6 +776,48 @@ def build_parser() -> argparse.ArgumentParser:
     sp_ws.add_argument("--root")
     sp_ws.add_argument("--json", action="store_true")
     sp_ws.set_defaults(func=_cmd_workspace)
+
+    # inventory subcommands
+    sp_inv = sub.add_parser("inventory", help="On-demand project Harness Inventory (init, show, refresh, inspect, update)")
+    inv_sub = sp_inv.add_subparsers(dest="inventory_cmd", required=True)
+
+    for action_name, help_text in (
+        ("init", "Initialize project-local Harness Inventory baseline"),
+        ("refresh", "Refresh Harness Inventory while preserving stable IDs and verification evidence"),
+    ):
+        sp_ia = inv_sub.add_parser(action_name, help=help_text)
+        sp_ia.add_argument("--root")
+        sp_ia.add_argument(
+            "--include-user",
+            action="store_true",
+            help="Explicitly authorize read-only inspection of user-level/global capabilities",
+        )
+        sp_ia.add_argument("--user-home", help="Override user home directory when --include-user is set")
+        sp_ia.add_argument("--json", action="store_true")
+        sp_ia.set_defaults(func=_cmd_inventory_init_or_refresh)
+
+    sp_ishow = inv_sub.add_parser("show", help="Show current persisted Harness Inventory")
+    sp_ishow.add_argument("--root")
+    sp_ishow.add_argument("--category", choices=CAPABILITY_CATEGORIES)
+    sp_ishow.add_argument("--status", choices=DISCOVERY_STATUSES)
+    sp_ishow.add_argument("--json", action="store_true")
+    sp_ishow.set_defaults(func=_cmd_inventory_show)
+
+    sp_iinsp = inv_sub.add_parser("inspect", help="Inspect a single capability record by CAP-* ID")
+    sp_iinsp.add_argument("capability_id")
+    sp_iinsp.add_argument("--root")
+    sp_iinsp.set_defaults(func=_cmd_inventory_inspect)
+
+    sp_iupd = inv_sub.add_parser("update", help="Update execution verification, limitations, or effectiveness evidence")
+    sp_iupd.add_argument("capability_id")
+    sp_iupd.add_argument("--root")
+    sp_iupd.add_argument("--purpose")
+    sp_iupd.add_argument("--discovery-status", choices=DISCOVERY_STATUSES)
+    sp_iupd.add_argument("--exec-status", choices=EXECUTION_VERIFICATION_STATUSES)
+    sp_iupd.add_argument("--limitation", action="append")
+    sp_iupd.add_argument("--effectiveness", action="append")
+    sp_iupd.add_argument("--json", action="store_true")
+    sp_iupd.set_defaults(func=_cmd_inventory_update)
 
     return p
 

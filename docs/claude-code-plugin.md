@@ -1,6 +1,6 @@
 # Native Claude Code Plugin Guide
 
-Harness Improvement Loop is packaged as a native Claude Code plugin (`harness-improvement-loop`, v0.2.1) with a self-hosted marketplace manifest (`harness-improvement-loop-marketplace`) while keeping the same canonical skills reusable by OpenAI Codex and Gemini CLI.
+Harness Improvement Loop is packaged as a native Claude Code plugin (`harness-improvement-loop`, v0.3.0) with a self-hosted marketplace manifest (`harness-improvement-loop-marketplace`) while keeping the same canonical skills reusable by OpenAI Codex and Gemini CLI.
 
 ## 1. Plugin Layout & Exposed Capabilities
 
@@ -16,9 +16,11 @@ harness-improvement-loop/
 │   ├── audit/
 │   │   ├── SKILL.md              # /harness-improvement-loop:audit (manual only)
 │   │   └── references/audit-policy.md
-│   └── improve/
-│       ├── SKILL.md              # /harness-improvement-loop:improve (manual only)
-│       └── references/cli-reference.md
+│   ├── improve/
+│   │   ├── SKILL.md              # /harness-improvement-loop:improve (manual only)
+│   │   └── references/cli-reference.md
+│   └── inventory/
+│       └── SKILL.md              # /harness-improvement-loop:inventory (manual only)
 ├── bin/hil                       # Portable CLI invoked via "${CLAUDE_PLUGIN_ROOT}/bin/hil"
 └── src/harness_loop/             # Zero-dependency Python 3.9+ stdlib package
 ```
@@ -30,6 +32,7 @@ harness-improvement-loop/
 | `observe` | `/harness-improvement-loop:observe` | `false` (default) | `true` | Eligible for automatic activation on meaningful failures/corrections (excludes TDD red tests & typos) + manual fallback. |
 | `audit` | `/harness-improvement-loop:audit` | `true` | `true` | **Explicitly user-invoked only.** Never fires automatically when an incident is captured. |
 | `improve` | `/harness-improvement-loop:improve` | `true` | `true` | **Explicitly user-invoked only.** Never modifies harness files without user approval. |
+| `inventory` | `/harness-improvement-loop:inventory` | `true` | `true` | **Explicitly user-invoked only.** Initializes, shows, refreshes, inspects, or updates the project Harness Inventory baseline (0 auto-activation overhead). |
 
 - **Zero always-running hooks** (`hooks/` absent), **zero MCP servers** (`.mcp.json` absent), **zero extra LLM calls per user message**.
 

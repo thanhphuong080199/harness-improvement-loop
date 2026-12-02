@@ -47,11 +47,13 @@ Resolve the CLI as `"${CLAUDE_PLUGIN_ROOT}/bin/hil"` in Claude Code plugin sessi
    ```bash
    "${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" improve mark-implemented <IMP-ID>
    ```
-4. **Stage 1 validation (regression check)**:
+4. **Stage 1 validation (regression check)** and optional inventory refresh/update:
    ```bash
    "${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" improve verify-regression <IMP-ID> \
      --evidence "<command & observed output>" \
      --results "<what the regression check proved>"
+   # If the repo maintains a Harness Inventory, refresh or update the affected capability:
+   "${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" inventory refresh
    ```
 5. **Stage 2 validation (later, after real subsequent sessions)**:
    ```bash

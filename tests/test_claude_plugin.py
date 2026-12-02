@@ -93,11 +93,13 @@ class TestClaudeCodePluginPackaging(unittest.TestCase):
         # observe: eligible for auto-activation + manual fallback
         self.assertFalse(skills["observe"]["disable_model_invocation"])
         self.assertTrue(skills["observe"]["user_invocable"])
-        # audit & improve: explicitly user-invoked only
+        # audit, improve & inventory: explicitly user-invoked only
         self.assertTrue(skills["audit"]["disable_model_invocation"])
         self.assertTrue(skills["audit"]["user_invocable"])
         self.assertTrue(skills["improve"]["disable_model_invocation"])
         self.assertTrue(skills["improve"]["user_invocable"])
+        self.assertTrue(skills["inventory"]["disable_model_invocation"])
+        self.assertTrue(skills["inventory"]["user_invocable"])
         # Honest separation of runtime verification layers
         self.assertEqual(pkg["automatic_activation"]["status"], "unverified_requires_live_trial")
         self.assertEqual(pkg["behavioral_compliance"]["status"], "unverified_requires_live_trial")
@@ -252,7 +254,7 @@ class TestClaudeCodePluginPackaging(unittest.TestCase):
 
         r_list = _run_claude(self.claude_bin, ["plugin", "list"], fake_home)
         self.assertIn("harness-improvement-loop@harness-improvement-loop-marketplace", r_list.stdout)
-        self.assertIn("0.2.1", r_list.stdout)
+        self.assertIn("0.3.0", r_list.stdout)
         self.assertIn("enabled", r_list.stdout)
 
         # 2. Locate cached plugin binary & execute it against TWO separate repositories
@@ -263,11 +265,11 @@ class TestClaudeCodePluginPackaging(unittest.TestCase):
             / "cache"
             / "harness-improvement-loop-marketplace"
             / "harness-improvement-loop"
-            / "0.2.1"
+            / "0.3.0"
         )
         cached_hil = cached_root / "bin" / "hil"
         self.assertTrue(cached_hil.is_file(), f"Cached hil not found at {cached_hil}")
-        for sname in ("observe", "audit", "improve"):
+        for sname in ("observe", "audit", "improve", "inventory"):
             self.assertTrue((cached_root / "skills" / sname / "SKILL.md").is_file())
 
         repo_a = self.tmp / "repo-alpha"
@@ -368,10 +370,10 @@ class TestClaudeCodePluginPackaging(unittest.TestCase):
         )
         self.assertEqual(r_en.returncode, 0, r_en.stderr)
 
-        # 4. Simulate version bump 0.2.1 -> 0.2.2 and run marketplace update + plugin update
+        # 4. Simulate version bump 0.3.0 -> 0.3.1 and run marketplace update + plugin update
         for rel in (".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"):
             p = plugin_src / rel
-            p.write_text(p.read_text(encoding="utf-8").replace("0.2.1", "0.2.2"), encoding="utf-8")
+            p.write_text(p.read_text(encoding="utf-8").replace("0.3.0", "0.3.1"), encoding="utf-8")
 
         r_mu = _run_claude(
             self.claude_bin,
@@ -387,7 +389,7 @@ class TestClaudeCodePluginPackaging(unittest.TestCase):
         )
         self.assertEqual(r_upd.returncode, 0, r_upd.stderr + r_upd.stdout)
         r_list3 = _run_claude(self.claude_bin, ["plugin", "list"], fake_home)
-        self.assertIn("0.2.2", r_list3.stdout)
+        self.assertIn("0.3.1", r_list3.stdout)
 
         # Incident data in both repos is 100% preserved after plugin update
         self.assertEqual(ProjectStore(repo_a).get_incident(inc_a_id)["incident_id"], inc_a_id)
@@ -463,12 +465,12 @@ class TestClaudeCodePluginPackaging(unittest.TestCase):
     def test_07_overhead_measurement_separates_auto_eligible_vs_manual_skills(self) -> None:
         ov = measure_overhead(REPO_ROOT, skills_root=canonical_skills_root())
         psd = ov["plugin_skills_progressive_disclosure"]
-        self.assertEqual(psd["skill_count"], 3)
-        # Only `observe` is auto-eligible; `audit` and `improve` have disable-model-invocation: true
+        self.assertEqual(psd["skill_count"], 4)
+        # Only `observe` is auto-eligible; `audit`, `improve`, and `inventory` have disable-model-invocation: true
         auto_skills = [s["skill"] for s in psd["skills"] if not s["disable_model_invocation"]]
         manual_skills = sorted(s["skill"] for s in psd["skills"] if s["disable_model_invocation"])
         self.assertEqual(auto_skills, ["observe"])
-        self.assertEqual(manual_skills, ["audit", "improve"])
+        self.assertEqual(manual_skills, ["audit", "improve", "inventory"])
         self.assertLess(psd["auto_eligible_level1_bytes"], 500)
 
     def test_08_true_lazy_init_private_gitignore_and_intentional_sanitized_export(self) -> None:

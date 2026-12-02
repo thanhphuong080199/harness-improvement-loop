@@ -665,7 +665,7 @@ class TestHarnessImprovementLoop(unittest.TestCase):
         for instr in ov["always_loaded_instructions"]:
             self.assertLess(instr["hil_routing_bytes"], 700)
         psd = ov["plugin_skills_progressive_disclosure"]
-        self.assertEqual(psd["skill_count"], 3)
+        self.assertEqual(psd["skill_count"], 4)
         self.assertLess(psd["auto_eligible_level1_bytes"], 500)
 
 

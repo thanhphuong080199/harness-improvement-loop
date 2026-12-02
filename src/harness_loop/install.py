@@ -14,7 +14,7 @@ from .audit import MARKER_BEGIN, MARKER_END, _extract_frontmatter_bytes
 from .store import STORE_DIR_NAME, inspect_workspace
 
 PLUGIN_NAME = "harness-improvement-loop"
-SKILL_NAMES = ("observe", "audit", "improve")
+SKILL_NAMES = ("observe", "audit", "improve", "inventory")
 SUPPORTED_PROVIDERS = ("claude", "codex", "gemini")
 
 
@@ -317,7 +317,7 @@ def inspect_plugin_package(plugin_root: Optional[Path] = None) -> Dict[str, Any]
     )
 
     skills_info: Dict[str, Any] = {}
-    expected_manual_only = {"observe": False, "audit": True, "improve": True}
+    expected_manual_only = {"observe": False, "audit": True, "improve": True, "inventory": True}
     all_skills_valid = True
 
     for sname in SKILL_NAMES:
@@ -366,7 +366,11 @@ def inspect_plugin_package(plugin_root: Optional[Path] = None) -> Dict[str, Any]
         "automatic_activation": {
             "status": "unverified_requires_live_trial",
             "eligible_skills": [f"/{PLUGIN_NAME}:observe"],
-            "manual_only_skills": [f"/{PLUGIN_NAME}:audit", f"/{PLUGIN_NAME}:improve"],
+            "manual_only_skills": [
+                f"/{PLUGIN_NAME}:audit",
+                f"/{PLUGIN_NAME}:improve",
+                f"/{PLUGIN_NAME}:inventory",
+            ],
         },
         "behavioral_compliance": {
             "status": "unverified_requires_live_trial",

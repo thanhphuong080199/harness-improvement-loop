@@ -27,9 +27,18 @@ Inspect the **active repository's** `.harness-loop/` incident history alongside 
 2. Read `references/audit-policy.md` before forming recommendations.
 3. Inspect:
    - `recurring_patterns` (`>= 2` incidents sharing a gap, category, or component) vs isolated 1-off defects.
-   - `existing_harness` inventory (instructions, skills, hooks, verification files/dirs).
+   - `inventory_summary` (persisted `CAP-*` baseline, stale/unverified capabilities) AND live `existing_harness` inventory.
+   - Classify each incident's harness relationship using the inventory before proposing anything new:
+     1. Missing capability
+     2. Existing capability that was **not discovered**
+     3. Existing capability that was **not invoked**
+     4. Existing capability **used incorrectly**
+     5. Existing capability that was **ineffective**
+     6. **Conflicting** capabilities
+     7. Problem **unrelated to the development harness**
    - `unresolved_hypotheses` (do not propose permanent complexity on top of unverified guesses).
    - `improvements` (pending decisions, unverified implementations, anti-bloat warnings).
+   - **Never** treat an empty inventory category as an automatic backlog of missing capabilities.
 4. Load specific details only where needed:
    ```bash
    "${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" show <INC-ID>
