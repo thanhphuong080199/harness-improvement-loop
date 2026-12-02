@@ -10,8 +10,10 @@ from typing import Any, List, Optional
 
 from . import __version__
 from .audit import (
+    build_historical_recall,
     build_pre_audit_report,
     evaluate_proposal_proportion,
+    format_historical_recall_markdown,
     format_pre_audit_markdown,
     measure_overhead,
 )
@@ -46,6 +48,7 @@ from .metrics import build_metrics_report, format_metrics_markdown
 from .models import (
     COST_IMPACTS,
     COST_LEVELS,
+    DIAGNOSIS_CONFIDENCE_LEVELS,
     EFFECTIVENESS_VERDICTS,
     HUMAN_DECISIONS,
     IMPROVEMENT_INTERVENTION_TYPES,
@@ -55,6 +58,7 @@ from .models import (
     INCIDENT_RESOLUTION_STATUSES,
     OBSERVER_FEEDBACK_TYPES,
     PRIORITY_LEVELS,
+    PROVIDER_SCOPES,
     ROOT_CAUSE_STATUSES,
     SEVERITIES,
     SUSPECTED_HARNESS_GAPS,
@@ -62,6 +66,7 @@ from .models import (
     TASK_COMPLEXITIES,
     TASK_OUTCOMES,
     TASK_SAMPLING_MODES,
+    TIME_HORIZONS,
     ValidationError,
     append_status_history,
     build_degradation_evidence,
@@ -692,9 +697,19 @@ def _cmd_improve_propose(args: argparse.Namespace) -> int:
         harness_engineering_concepts=args.concept,
         target_concerns=args.concern,
         target_failure_modes=args.failure_mode,
+        prior_experience_refs=args.prior_experience,
+        diagnosis_confidence=args.diagnosis_confidence,
+        time_horizon=args.time_horizon,
+        provider_scope=args.provider_scope,
+        applicable_providers=args.provider,
+        provider_compatibility_note=args.provider_note or "",
+        applicability_conditions=args.applicability,
     )
+    existing_improvements = store.list_improvements()
     saved = store.save_improvement(rec, redact=args.redact)
-    warnings = evaluate_proposal_proportion(saved, store.list_incidents())
+    warnings = evaluate_proposal_proportion(
+        saved, store.list_incidents(), historical_improvements=existing_improvements
+    )
     if args.json:
         _print_json({"saved": saved, "proportion_warnings": warnings})
     else:
@@ -796,9 +811,15 @@ def _cmd_improve_observe(args: argparse.Namespace) -> int:
         if verdict == "effective":
             rec["status"] = "observed_effective"
             append_status_history(rec, "observed_effective", note=args.observation[0], timestamp=now)
+        elif verdict == "partially_effective":
+            rec["status"] = "partially_effective"
+            append_status_history(rec, "partially_effective", note=args.observation[0], timestamp=now)
         elif verdict == "ineffective":
             rec["status"] = "ineffective"
             append_status_history(rec, "ineffective", note=args.observation[0], timestamp=now)
+        elif verdict == "harmful":
+            rec["status"] = "harmful"
+            append_status_history(rec, "harmful", note=args.observation[0], timestamp=now)
         elif verdict == "adapted":
             rec["status"] = "adapted"
             append_status_history(rec, "adapted", note=args.observation[0], timestamp=now)
@@ -1067,13 +1088,47 @@ def _cmd_taxonomy(args: argparse.Namespace) -> int:
         section = "failure_modes"
     elif args.degradation:
         section = "degradation"
+    elif args.interventions:
+        section = "interventions"
     else:
         section = "summary"
 
     if args.json:
-        _print_json(get_taxonomy_snapshot(section=section, concern_filter=args.concern))
+        _print_json(
+            get_taxonomy_snapshot(
+                section=section,
+                concern_filter=args.concern,
+                family_filter=args.family,
+            )
+        )
     else:
-        print(format_taxonomy_markdown(section=section, concern_filter=args.concern), end="")
+        print(
+            format_taxonomy_markdown(
+                section=section,
+                concern_filter=args.concern,
+                family_filter=args.family,
+            ),
+            end="",
+        )
+    return 0
+
+
+def _cmd_recall(args: argparse.Namespace) -> int:
+    store = _store_from_args(args)
+    recall = build_historical_recall(
+        store,
+        concern=args.concern,
+        failure_mode=args.failure_mode,
+        component=args.component,
+        intervention_type=args.intervention_type,
+        outcome_group=args.outcome_group,
+        query=args.query,
+        limit=args.limit,
+    )
+    if args.json:
+        _print_json(recall)
+    else:
+        print(format_historical_recall_markdown(recall), end="")
     return 0
 
 
@@ -1337,7 +1392,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp_ip.add_argument("--root")
     sp_ip.add_argument("--incidents", nargs="+", required=True, help="Motivating incident IDs")
     sp_ip.add_argument("--outcome", required=True, choices=IMPROVEMENT_OUTCOME_TYPES)
-    sp_ip.add_argument("--intervention-type", required=True, choices=IMPROVEMENT_INTERVENTION_TYPES)
+    sp_ip.add_argument(
+        "--intervention-type",
+        required=True,
+        help="Intervention mechanism ID (predefined or extensible 'custom:<slug>'; see `hil taxonomy --interventions`)",
+    )
     sp_ip.add_argument("--problem", required=True)
     sp_ip.add_argument("--baseline", action="append", required=True)
     sp_ip.add_argument("--intervention", required=True)
@@ -1354,6 +1413,33 @@ def build_parser() -> argparse.ArgumentParser:
     sp_ip.add_argument("--concept", action="append")
     sp_ip.add_argument("--concern", action="append", help="Target taxonomy concern ID (repeatable)")
     sp_ip.add_argument("--failure-mode", action="append", help="Target taxonomy failure mode ID (repeatable)")
+    sp_ip.add_argument(
+        "--prior-experience",
+        action="append",
+        help="Referenced historical IMP-*/LES-* ID considered or reused (repeatable; supports Level D learning)",
+    )
+    sp_ip.add_argument(
+        "--diagnosis-confidence",
+        choices=DIAGNOSIS_CONFIDENCE_LEVELS,
+        help="Confidence level in the current root-cause diagnosis (low/medium/high/unknown)",
+    )
+    sp_ip.add_argument(
+        "--time-horizon",
+        choices=TIME_HORIZONS,
+        help="Intervention horizon (immediate_remediation/preventive_improvement/long_term_capability/investigation_or_noop)",
+    )
+    sp_ip.add_argument(
+        "--provider-scope",
+        choices=PROVIDER_SCOPES,
+        help="Whether the intervention is portable across agents or provider_specific",
+    )
+    sp_ip.add_argument("--provider", action="append", help="Applicable coding agent provider (repeatable)")
+    sp_ip.add_argument("--provider-note", help="Provider compatibility limitations or untested-provider note")
+    sp_ip.add_argument(
+        "--applicability",
+        action="append",
+        help="Condition under which this intervention remains valid (repeatable; supports staleness review)",
+    )
     sp_ip.add_argument("--redact", action="store_true")
     sp_ip.add_argument("--json", action="store_true")
     sp_ip.set_defaults(func=_cmd_improve_propose)
@@ -1507,14 +1593,37 @@ def build_parser() -> argparse.ArgumentParser:
     sp_iupd.set_defaults(func=_cmd_inventory_update)
 
     # taxonomy (progressive on-demand reference lookup)
-    sp_tax = sub.add_parser("taxonomy", help="Inspect the extensible Concern & Failure-Mode Taxonomy progressively")
+    sp_tax = sub.add_parser("taxonomy", help="Inspect the extensible Concern, Failure-Mode & Intervention Taxonomy progressively")
     sp_tax.add_argument("--concerns", action="store_true", help="List concern domains and IDs")
     sp_tax.add_argument("--failure-modes", action="store_true", help="List failure modes (optionally filtered by --concern)")
     sp_tax.add_argument("--concern", help="Filter failure modes by concern ID")
     sp_tax.add_argument("--degradation", action="store_true", help="Show observable degradation signals, alternative explanations, and manual-only interventions")
+    sp_tax.add_argument("--interventions", action="store_true", help="List intervention mechanism families and decision guidance (when to use vs avoid)")
+    sp_tax.add_argument("--family", help="Filter intervention mechanisms by family ID")
     sp_tax.add_argument("--all", action="store_true", help="Show complete taxonomy")
     sp_tax.add_argument("--json", action="store_true")
     sp_tax.set_defaults(func=_cmd_taxonomy)
+
+    # recall (progressive read-only historical intervention & lesson retrieval)
+    sp_rec = sub.add_parser(
+        "recall",
+        help="Progressively retrieve relevant historical interventions & lessons with freshness status (read-only)",
+    )
+    sp_rec.add_argument("--root", help="Project root directory")
+    sp_rec.add_argument("--concern", help="Filter by taxonomy concern ID")
+    sp_rec.add_argument("--failure-mode", help="Filter by taxonomy failure mode ID")
+    sp_rec.add_argument("--component", help="Filter by affected file/module substring")
+    sp_rec.add_argument("--intervention-type", help="Filter by intervention mechanism ID")
+    sp_rec.add_argument(
+        "--outcome-group",
+        default="all",
+        choices=("all", "effective", "unsuccessful"),
+        help="Filter by effective vs unsuccessful/reverted historical outcomes",
+    )
+    sp_rec.add_argument("--query", help="Optional keyword query across problem/intervention text")
+    sp_rec.add_argument("--limit", type=int, default=15, help="Maximum matching records to return")
+    sp_rec.add_argument("--json", action="store_true")
+    sp_rec.set_defaults(func=_cmd_recall)
 
     # mode (per-project Ponytail-style observe mode toggle: on/auto | manual | off | status)
     sp_mode = sub.add_parser("mode", help="Get or set project-scoped observe mode (status, on/auto, manual, off)")

@@ -12,7 +12,7 @@
 [![Python](https://img.shields.io/badge/python-3.9%2B%20stdlib-2563eb?style=flat-square)](#)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-16a34a?style=flat-square)](#)
 [![Startup Overhead](https://img.shields.io/badge/startup%20L1-392%20B%20(~98%20tok)-0f766e?style=flat-square)](#measured-context-overhead)
-[![Tests](https://img.shields.io/badge/tests-62%2F62%20passing-16a34a?style=flat-square)](#verification)
+[![Tests](https://img.shields.io/badge/tests-71%2F71%20passing-16a34a?style=flat-square)](#verification)
 [![Agents](https://img.shields.io/badge/works%20with-Claude%20Code%20%7C%20Codex%20%7C%20Gemini-7c3aed?style=flat-square)](#installation)
 
 [Installation](#installation) · [Modes](#project-scoped-modes) · [How It Works](#how-it-works) · [Evaluate Effectiveness](#evaluating-effectiveness) · [Taxonomy](#concern--failure-mode-taxonomy) · [Guardrails](#deterministic-guardrails) · [Docs](#documentation)
@@ -138,9 +138,11 @@ Normal Coding Session (Claude Code / Codex / Gemini)
    │           ├─ Epistemic validator (facts ≠ hypotheses ≠ verified root cause)
    │           └─ Atomic write + flock ─► <repo>/.harness-loop/incidents/INC-*.json
    │
-   └─ On-Demand Audit (`hil audit` — 0 extra LLM calls)
+   └─ On-Demand Audit (`hil audit` + `hil recall` — 0 extra LLM calls)
          ├─ Clusters by failure mode, concern, gap, category, component
          ├─ Cross-checks existing repo capabilities (`inventory.json`)
+         ├─ Recalls matching historical interventions & freshness (`hil recall`)
+         ├─ Surfaces cumulative complexity & repeat-failure guards
          ├─ Proposes smallest effective intervention (`hil improve propose`)
          ├─ Waits for explicit human approval (`hil improve decide --decision approved`)
          ├─ Stage 1: Regression check (`hil improve verify-regression`)
@@ -184,7 +186,8 @@ hil case-study <IMP-ID> --sanitize                  # 13-part engineering case s
 | :--- | :--- | :--- |
 | **Are recurring failures actually dropping?** | **Post-intervention recurrence** (`post_fix_recurrence_count`), **Git exposure** (`unexposed` vs. commits since fix), **post-validation regression**, & **incidents per logged task** | `0` recurrences *after real commits* (`exposed`) and declining incidents/task — not merely `unexposed` (0 commits) or lower task volume. |
 | **Are engineering outcomes improving?** | **Task success rate** (keeping `abandoned` & `failed` in the denominator), **first-pass success rate**, & **human corrections/task** (`hil task log`) | Reported with explicit missingness, Git commit coverage sanity check, and confounder checks (model/agent/category shifts). |
-| **Mechanical vs. soft rules holding up?** | **`enforcement_kind`** (`mechanical` vs. `soft`), **verdicts** (`effective`, `ineffective`, `adapted`, `removed`, `rolled_back`), & **cost trade-off warnings** | Soft rules that recur trigger an escalation hint; improvements with increased overhead and poor effectiveness are flagged for removal. |
+| **Mechanical vs. soft rules holding up?** | **`enforcement_kind`** (`mechanical` vs. `soft`), **verdicts** (`effective`, `partially_effective`, `ineffective`, `harmful`, `adapted`, `removed`, `rolled_back`), & **cost trade-off warnings** | Soft rules that recur trigger an escalation hint; improvements with increased overhead and poor/harmful outcomes are flagged for removal. |
+| **Is historical experience actually utilized (Level D)?** | **`experience_utilization`** (`--prior-experience` refs, unsuccessful interventions preserved) & **`hil recall` freshness flags** | Surfaces both effective and failed/reverted history with staleness warnings (`harness_changed_verify_applicability`, `regressed_or_invalidated`) instead of blind replay. |
 | **Is `observe` creating noise or missing signals?** | **Noise rate** (`dismissed`), **duplicate rate**, **auto vs. manual share**, **independent spot-check recall** (`hil feedback add`), & **`observe_mode_history`** | Rising missed incidents or `observe_mode` downgrades warn against mistaking observer degradation for harness improvement. |
 | **Is `audit` resisting bloat?** | **Proposal approval rate** & **no-harness-change share** (`triaged_no_harness_change`) | Approval is tracked separately from real-world effectiveness; healthy loops routinely conclude *"fix defect only"*. |
 
@@ -214,15 +217,20 @@ Progressively loaded on demand via `hil taxonomy` — **never injected into ever
 - **8 Observable Agent Performance Degradation Signals**: repeatedly ignoring requirements, losing original objective, repeating unsuccessful approaches, increasingly inconsistent decisions, repair-induced regressions, claiming completion without verification, excessive complexity without progress, and post-compaction information loss.
 - **AI Resource Efficiency**: tracks measured tokens (source required), heuristic estimates, and subscription quota observations separately — always guarded by a `value_vs_cost_assessment` so high-value complex work is never mislabeled as waste.
 
+- **13 Extensible Intervention Mechanism Families** (20 cataloged mechanisms with *when-to-use / avoid / backfire-risk* guidance + `custom:<slug>`): from pruning/consolidation and software architecture improvements to ACI tools, deterministic constraints, and manual-only recovery workflows.
+- **Selective Progressive Historical Recall (`hil recall`)**: query relevant prior effective and unsuccessful/reverted interventions or exported lessons by concern, failure mode, component, or keyword—paired with revision-based freshness flags so new coding agents never blindly follow obsolete conclusions.
+
 ```bash
-# Query only the taxonomy slice you need
-hil taxonomy                                           # 7 entities + 15 concern IDs
+# Query only the taxonomy slice or historical experience you need
+hil taxonomy                                           # 7 entities + 15 concern IDs + 13 intervention families
 hil taxonomy --concerns                                # Detailed concern map
 hil taxonomy --failure-modes --concern context_management
 hil taxonomy --degradation                             # 8 signals + 7 non-model checks + manual interventions
+hil taxonomy --interventions [--family <family_id>]    # Mechanism trade-offs, preconditions & backfire risks
+hil recall --concern verification_and_evaluation_integrity --outcome-group all
 ```
 
-See [docs/concern-and-failure-taxonomy.md](docs/concern-and-failure-taxonomy.md) for primary research citations, taxonomy critique, known limitations, and open research questions.
+See [docs/concern-and-failure-taxonomy.md](docs/concern-and-failure-taxonomy.md) and [docs/intervention-engineering.md](docs/intervention-engineering.md) for primary research citations, counterexamples, selection methodology, known limitations, and open research questions.
 
 ---
 
@@ -238,7 +246,7 @@ Instead of relying solely on prompt compliance, `bin/hil` enforces key invariant
 | **Two-stage validation** | Passing a regression test (`regression_verified`) cannot automatically claim real-world effectiveness (`observed_effective`). |
 | **Value-vs-cost & metric honesty** | `resource_inefficiency` requires `value_vs_cost_assessment`; measured tokens require `measured_tokens.source`; subscription quota stays separate from tokens. |
 | **Secret & privacy protection** | Blocks common API keys/tokens/passwords before disk write unless `--redact` is passed; auto-writes `.harness-loop/.gitignore` (`*`); refuses writes inside plugin caches. |
-| **Anti-bloat & MVP scope** | Warns on high-cost proposals from 1-off bugs, unconsidered simpler alternatives, indiscriminate model downgrades/escalations, automatic degradation execution, and automated agent intelligence scoring. |
+| **Anti-bloat, history & provider guards** | Warns on high-cost proposals from 1-off bugs, unconsidered simpler alternatives, low-confidence permanent additions, repeating previously `ineffective`/`harmful`/`rolled_back` mechanisms without citing them, provider-specific proposals lacking portability notes, indiscriminate model downgrades/escalations, automatic degradation execution, and automated agent intelligence scoring. |
 
 ---
 
@@ -251,8 +259,8 @@ Instead of relying solely on prompt compliance, `bin/hil` enforces key invariant
 | Auto-eligible Level-1 (`observe` frontmatter) | **392 B** | **~98** | Startup (auto-selection) |
 | Manual-only Level-1 (`audit` + `improve` + `inventory`) | 943 B | ~236 | Slash menu only |
 | Optional Codex/Gemini routing snippet (`AGENTS.md`) | 549 B (6 lines) | ~137 | Always loaded (Codex/Gemini) |
-| Level-2 `SKILL.md` bodies (`observe` / `audit` / `improve` / `inventory`) | 5,873 / 3,861 / 3,918 / 3,342 B | ~1,468 / ~965 / ~980 / ~836 | Only on invocation |
-| Level-3 `references/` (3 files, plus on-demand `hil taxonomy`) | 23,929 B total | ~5,982 total | Only on demand |
+| Level-2 `SKILL.md` bodies (`observe` / `audit` / `improve` / `inventory`) | 5,873 / 5,364 / 4,623 / 3,342 B | ~1,468 / ~1,341 / ~1,156 / ~836 | Only on invocation |
+| Level-3 `references/` (3 files, plus on-demand `hil taxonomy` & `hil recall`) | 28,777 B total | ~7,194 total | Only on demand |
 | `.harness-loop/` incident & inventory store | **0 B** | **0** | Never auto-injected |
 
 ---
@@ -282,7 +290,7 @@ Instead of relying solely on prompt compliance, `bin/hil` enforces key invariant
 /usr/bin/python3 -m unittest discover -s tests -v
 ```
 
-- **62 / 62 tests pass** on macOS built-in Python `3.9.6`:
+- **71 / 71 tests pass** on macOS built-in Python `3.9.6`:
   - [`tests/test_harness_loop.py`](tests/test_harness_loop.py) — 14 core incident, deduplication, epistemic, approval, redaction, and CLI end-to-end tests.
   - [`tests/test_claude_plugin.py`](tests/test_claude_plugin.py) — 8 native plugin packaging, real `claude 2.1.89` lifecycle (`validate`, `marketplace add`, `install`, `disable`, `enable`, `update`, `uninstall`), worktree resolution, lazy init, and coexistence tests.
   - [`tests/test_inventory.py`](tests/test_inventory.py) — 8 Initial Harness Inventory baseline, stable-ID refresh, secret safety, and audit-linking tests.
@@ -291,6 +299,7 @@ Instead of relying solely on prompt compliance, `bin/hil` enforces key invariant
   - [`tests/test_observe_mode.py`](tests/test_observe_mode.py) — 5 project-scoped observe mode (`on`/`auto`, `manual`, `off`), default-ON lazy init, worktree sharing, deterministic blocking, and `SessionStart` hook banner tests.
   - [`tests/test_metrics.py`](tests/test_metrics.py) — 5 read-only effectiveness metrics, `invocation_source` persistence, `custom:<slug>` convention isolation, Git exposure (`unexposed` vs. `exposed`), mechanical-vs-soft escalation hints, and zero-overhead tests.
   - [`tests/test_evaluation_integrity_and_impact.py`](tests/test_evaluation_integrity_and_impact.py) — 8 synthetic-fixture validation suites covering denominator rates, recall gain vs. observer degradation, abandoned-task denominators, missing data, intervention verdicts & cost trade-offs, confounder detection, historical period reconstruction, worktree-deduplicated multi-repo impact reports, case studies, and sanitized MD/JSON/CSV exports.
+  - [`tests/test_intervention_engineering.py`](tests/test_intervention_engineering.py) — 9 deterministic contract & synthetic-fixture suites covering the 13-family extensible intervention taxonomy (`custom:<slug>`), repeat-failure historical guard, provider compatibility & low-confidence guards, `partially_effective`/`harmful` verdicts, cumulative complexity signals, progressive `hil recall` with staleness/regression detection, Level D experience utilization, legacy v1.0 compatibility, and zero startup overhead regression.
 - *Honest boundary:* Live LLM auto-activation and real multi-plugin side-by-side behavior remain **unverified until live session trials** (see [docs/live-trial-protocol.md](docs/live-trial-protocol.md)).
 
 ---
@@ -301,6 +310,7 @@ Instead of relying solely on prompt compliance, `bin/hil` enforces key invariant
 | :--- | :--- |
 | [docs/claude-code-plugin.md](docs/claude-code-plugin.md) | Native Claude Code plugin guide, all 7 lifecycle commands, `SessionStart` hook & verification matrix. |
 | [docs/concern-and-failure-taxonomy.md](docs/concern-and-failure-taxonomy.md) | Research synthesis, critique of existing taxonomies, 15-concern map, 30 failure modes, degradation protocol & open questions. |
+| [docs/intervention-engineering.md](docs/intervention-engineering.md) | Evidence-backed Intervention Mechanism Map (13 families), counterexamples, selection methodology, enforcement spectrum, historical recall & Feature Freeze readiness. |
 | [docs/architecture.md](docs/architecture.md) | Storage ADR, concurrency/worktree policy, deterministic guardrails, known limitations & future backlog. |
 | [docs/installation-and-rollback.md](docs/installation-and-rollback.md) | Project-local installation, dry-run preview, backups, and rollback for Codex, Gemini, and Claude. |
 | [docs/research-summary.md](docs/research-summary.md) | Pre-implementation research across Claude Code, Codex, and Gemini CLI + rejected alternatives. |

@@ -32,7 +32,9 @@ _TRANSITION_MILESTONES = (
     "implemented",
     "regression_verified",
     "observed_effective",
+    "partially_effective",
     "ineffective",
+    "harmful",
     "adapted",
     "removed",
     "rolled_back",
@@ -169,12 +171,26 @@ def _compute_funnel_and_evolution(
     for imp in impl_imps_cum:
         st = imp.get("status")
         iid = imp["improvement_id"]
-        if st in ("rolled_back", "removed", "ineffective"):
+        if st in ("rolled_back", "removed", "ineffective", "harmful"):
             ineffective_or_removed_ids.append(iid)
-        elif st in ("observed_effective", "adapted"):
+        elif st in ("observed_effective", "partially_effective", "adapted"):
             retained_ids.append(iid)
         else:
             unverified_real_world_ids.append(iid)
+
+    prior_ref_imps = [
+        imp["improvement_id"]
+        for imp in cumulative_up_to_end
+        if (imp.get("problem") or {}).get("prior_experience_refs")
+    ]
+    unique_prior_refs = sorted(
+        {
+            ref
+            for imp in cumulative_up_to_end
+            for ref in ((imp.get("problem") or {}).get("prior_experience_refs") or [])
+            if ref
+        }
+    )
 
     return {
         "created_in_period": {
@@ -199,6 +215,12 @@ def _compute_funnel_and_evolution(
             "by_outcome_type": dict(sorted(by_outcome_type.items())),
             "by_intervention_type": dict(sorted(by_intervention_type.items())),
             "by_enforcement_kind": dict(sorted(by_enforcement.items())),
+        },
+        "experience_utilization": {
+            "improvements_referencing_prior_experience": len(prior_ref_imps),
+            "referencing_improvement_ids": prior_ref_imps,
+            "unique_prior_experience_refs": unique_prior_refs,
+            "note": "Counts improvements explicitly referencing prior IMP-*/LES-* records; does not prove causal attribution alone.",
         },
     }
 

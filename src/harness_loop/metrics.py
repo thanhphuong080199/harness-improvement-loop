@@ -19,7 +19,9 @@ _IMPLEMENTED_OR_BEYOND = frozenset(
         "implemented",
         "regression_verified",
         "observed_effective",
+        "partially_effective",
         "ineffective",
+        "harmful",
         "adapted",
         "removed",
         "rolled_back",
@@ -31,6 +33,9 @@ MECHANICAL_INTERVENTION_TYPES = frozenset(
         "regression_test",
         "executable_architecture_constraint",
         "project_cli_tool",
+        "runtime_diagnostic_or_inspection_tool",
+        "software_architecture_improvement",
+        "provider_hook_or_scoped_rule",
         "approval_or_permission_boundary",
         "targeted_verification_workflow",
         "independent_verification_gate",
@@ -42,8 +47,11 @@ SOFT_INTERVENTION_TYPES = frozenset(
     {
         "clarify_requirements",
         "improve_documentation",
+        "knowledge_or_decision_record",
+        "stale_knowledge_cleanup",
         "improve_error_messages",
         "improve_existing_skill",
+        "consolidate_or_simplify_capabilities",
         "remove_conflicting_instructions",
         "improve_context_discovery",
         "reusable_workflow",
@@ -56,6 +64,7 @@ SOFT_INTERVENTION_TYPES = frozenset(
         "strategy_change_guardrail",
         "model_escalation_guidance",
         "model_or_effort_guidance",
+        "targeted_investigation",
     }
 )
 
@@ -566,15 +575,47 @@ def build_metrics_report(
     observed_effective = [
         imp for imp in improvements if imp.get("status") == "observed_effective"
     ]
+    partially_effective = [
+        imp for imp in improvements if imp.get("status") == "partially_effective"
+    ]
     ineffective_imps = [imp for imp in improvements if imp.get("status") == "ineffective"]
+    harmful_imps = [imp for imp in improvements if imp.get("status") == "harmful"]
     adapted_imps = [imp for imp in improvements if imp.get("status") == "adapted"]
     removed_imps = [imp for imp in improvements if imp.get("status") == "removed"]
     rolled_back = [imp for imp in improvements if imp.get("status") == "rolled_back"]
 
+    # Level D — Experience Utilization (read-only from canonical IMP-* records)
+    imps_reusing_history = [
+        imp["improvement_id"]
+        for imp in improvements
+        if (imp.get("problem") or {}).get("prior_experience_refs")
+    ]
+    unique_prior_refs = sorted(
+        {
+            ref
+            for imp in improvements
+            for ref in ((imp.get("problem") or {}).get("prior_experience_refs") or [])
+            if ref
+        }
+    )
+    simplification_or_removal_imps = [
+        imp["improvement_id"]
+        for imp in implemented_or_beyond
+        if imp.get("outcome_type") in ("remove_ineffective_capability", "consolidate_or_simplify")
+        or imp.get("intervention_type")
+        in (
+            "remove_harness_complexity",
+            "remove_conflicting_instructions",
+            "context_or_skill_pruning",
+            "consolidate_or_simplify_capabilities",
+            "stale_knowledge_cleanup",
+        )
+    ]
+
     anti_bloat_warned_ids = [
         imp["improvement_id"]
         for imp in improvements
-        if evaluate_proposal_proportion(imp, all_incidents)
+        if evaluate_proposal_proportion(imp, all_incidents, historical_improvements=all_improvements)
     ]
 
     # Post-intervention recurrence, enforcement strength, cost tradeoffs & git exposure tracking
@@ -644,9 +685,9 @@ def build_metrics_report(
 
         cost_tradeoff_warning: Optional[str] = None
         if cost_impact == "increased":
-            if imp.get("status") == "ineffective" or verdict == "ineffective" or post_matches:
+            if imp.get("status") in ("ineffective", "harmful") or verdict in ("ineffective", "harmful") or post_matches:
                 cost_tradeoff_warning = (
-                    "Overhead exceeds demonstrated benefit (cost increased and failure recurred or verdict is ineffective); "
+                    "Overhead exceeds demonstrated benefit (cost increased and failure recurred or verdict is ineffective/harmful); "
                     "consider rolling back or removing this intervention."
                 )
                 overhead_removal_candidates.append(imp["improvement_id"])
@@ -818,7 +859,9 @@ def build_metrics_report(
                 "implemented_or_beyond": len(implemented_or_beyond),
                 "regression_verified": len(regression_verified),
                 "observed_effective": len(observed_effective),
+                "partially_effective": len(partially_effective),
                 "ineffective": len(ineffective_imps),
+                "harmful": len(harmful_imps),
                 "adapted": len(adapted_imps),
                 "removed": len(removed_imps),
                 "rolled_back": len(rolled_back),
@@ -833,9 +876,19 @@ def build_metrics_report(
                 ),
                 "rollback_rate": _safe_rate(len(rolled_back), len(implemented_or_beyond)),
                 "ineffective_or_removed_rate": _safe_rate(
-                    len(ineffective_imps) + len(removed_imps) + len(rolled_back),
+                    len(ineffective_imps) + len(harmful_imps) + len(removed_imps) + len(rolled_back),
                     len(implemented_or_beyond),
                 ),
+                "simplification_or_removal_implemented": len(simplification_or_removal_imps),
+            },
+            "experience_utilization": {
+                "improvements_referencing_prior_experience": len(imps_reusing_history),
+                "referencing_improvement_ids": imps_reusing_history,
+                "unique_prior_experience_refs": unique_prior_refs,
+                "unsuccessful_interventions_preserved": (
+                    len(ineffective_imps) + len(harmful_imps) + len(rolled_back) + len(removed_imps)
+                ),
+                "note": "Referencing historical interventions tracks experience utilization (Level D); it does not by itself prove causal effectiveness.",
             },
             "post_intervention_recurrence": post_intervention_recurrence,
         },
@@ -922,9 +975,13 @@ def format_metrics_markdown(report: Dict[str, Any]) -> str:
         f"unclassified={inc_c['unclassified_active']}",
         f"- **Improvements:** proposed={imp_o['proposed']}, implemented={imp_o['implemented_or_beyond']}, "
         f"regression_verified={imp_o['regression_verified']}, observed_effective={imp_o['observed_effective']}, "
-        f"ineffective={imp_o.get('ineffective', 0)}, adapted={imp_o.get('adapted', 0)}, "
+        f"partially_effective={imp_o.get('partially_effective', 0)}, ineffective={imp_o.get('ineffective', 0)}, "
+        f"harmful={imp_o.get('harmful', 0)}, adapted={imp_o.get('adapted', 0)}, "
         f"removed={imp_o.get('removed', 0)}, rolled_back={imp_o['rolled_back']} "
         f"(active mix: mechanical={enf_m['mechanical']}, soft={enf_m['soft']})",
+        f"- **Experience utilization (Level D):** {repo_eff.get('experience_utilization', {}).get('improvements_referencing_prior_experience', 0)} "
+        f"improvement(s) referenced prior history ({len(repo_eff.get('experience_utilization', {}).get('unique_prior_experience_refs', []))} unique prior ref(s)); "
+        f"simplification/removal implemented={imp_o.get('simplification_or_removal_implemented', 0)}",
         f"- **Observed effective rate:** {_fmt_pct(imp_o['observed_effective_rate'], imp_o['observed_effective'], imp_o['implemented_or_beyond'])}",
         f"- **Rollback rate:** {_fmt_pct(imp_o['rollback_rate'], imp_o['rolled_back'], imp_o['implemented_or_beyond'])}",
     ]

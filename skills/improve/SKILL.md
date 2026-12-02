@@ -22,12 +22,12 @@ Manage the full lifecycle of approved, project-local harness improvements while 
 
 Resolve the CLI as `"${CLAUDE_PLUGIN_ROOT}/bin/hil"` in Claude Code plugin sessions (or `hil` when on PATH). Load `references/cli-reference.md` for full flag lists and allowed enums.
 
-1. **Propose** (after audit or user request):
+1. **Propose** (after audit or user request; consult `hil recall` and `hil taxonomy --interventions` first):
    ```bash
    "${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" improve propose \
      --incidents <INC-ID...> \
-     --outcome <improve_existing_capability|add_new_capability|remove_ineffective_capability|fix_defect_only|experiment_first|defer|reject> \
-     --intervention-type <regression_test|executable_architecture_constraint|improve_documentation|improve_existing_skill|...> \
+     --outcome <improve_existing_capability|add_new_capability|replace_capability|consolidate_or_simplify|remove_ineffective_capability|fix_defect_only|experiment_first|gather_more_evidence|defer|reject> \
+     --intervention-type <regression_test|executable_architecture_constraint|software_architecture_improvement|consolidate_or_simplify_capabilities|custom:<slug>|...> \
      --problem "<concrete problem>" \
      --baseline "<baseline evidence>" \
      --existing-capability "<existing repo capability>" \
@@ -35,10 +35,15 @@ Resolve the CLI as `"${CLAUDE_PLUGIN_ROOT}/bin/hil"` in Claude Code plugin sessi
      --why-not-noop "<why doing nothing is insufficient>" \
      --intervention "<proposed smallest effective change>" \
      --expected-outcome "<expected effect>" \
+     --success-criteria "<pre-defined real-world success criteria>" \
      --verify "<verification procedure>" \
      --rollback "<removal/rollback criteria>" \
+     --diagnosis-confidence <low|medium|high|unknown> \
+     --time-horizon <immediate_remediation|preventive_improvement|long_term_capability|investigation_or_noop> \
+     --provider-scope <portable|provider_specific|unknown> \
      --cost <low|medium|high> --priority <low|medium|high>
    ```
+   *(Pass `--prior-experience <IMP-ID>` whenever reusing or differentiating from historical interventions, `--provider-note` for provider-specific limitations, and `--applicability "<condition>"` so future sessions can detect staleness.)*
 2. **Present proposal and wait for explicit human decision**, then record:
    ```bash
    "${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" improve decide <IMP-ID> --decision <approved|deferred|rejected> --rationale "<why>"

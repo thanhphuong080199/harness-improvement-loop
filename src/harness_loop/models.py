@@ -18,6 +18,7 @@ from .taxonomy import (
     TAXONOMY_CONFIDENCE_LEVELS,
     TAXONOMY_VERSION,
     is_valid_concern_id,
+    is_valid_custom_slug,
     is_valid_failure_mode_id,
 )
 
@@ -110,8 +111,11 @@ IMPROVEMENT_OUTCOME_TYPES = (
     "fix_defect_only",
     "improve_existing_capability",
     "add_new_capability",
+    "replace_capability",
+    "consolidate_or_simplify",
     "remove_ineffective_capability",
     "experiment_first",
+    "gather_more_evidence",
     "defer",
     "reject",
 )
@@ -119,11 +123,17 @@ IMPROVEMENT_OUTCOME_TYPES = (
 IMPROVEMENT_INTERVENTION_TYPES = (
     "clarify_requirements",
     "improve_documentation",
+    "knowledge_or_decision_record",
+    "stale_knowledge_cleanup",
     "regression_test",
     "project_cli_tool",
+    "runtime_diagnostic_or_inspection_tool",
     "improve_error_messages",
     "executable_architecture_constraint",
+    "provider_hook_or_scoped_rule",
+    "software_architecture_improvement",
     "improve_existing_skill",
+    "consolidate_or_simplify_capabilities",
     "remove_conflicting_instructions",
     "improve_context_discovery",
     "reusable_workflow",
@@ -140,9 +150,30 @@ IMPROVEMENT_INTERVENTION_TYPES = (
     "independent_verification_gate",
     "model_escalation_guidance",
     "model_or_effort_guidance",
+    "targeted_investigation",
     "none",
     "other",
 )
+
+DIAGNOSIS_CONFIDENCE_LEVELS = ("low", "medium", "high", "unknown")
+
+TIME_HORIZONS = (
+    "immediate_remediation",
+    "preventive_improvement",
+    "long_term_capability",
+    "investigation_or_noop",
+    "unknown",
+)
+
+PROVIDER_SCOPES = ("portable", "provider_specific", "unknown")
+
+
+def is_valid_intervention_type(value: str) -> bool:
+    """Return True for a predefined intervention_type or extensible `custom:<slug>`."""
+    if not isinstance(value, str):
+        return False
+    val = value.strip()
+    return val in IMPROVEMENT_INTERVENTION_TYPES or is_valid_custom_slug(val)
 
 TASK_OUTCOMES = (
     "completed_cleanly",
@@ -178,7 +209,9 @@ IMPROVEMENT_STATUSES = (
     "implemented",
     "regression_verified",
     "observed_effective",
+    "partially_effective",
     "ineffective",
+    "harmful",
     "adapted",
     "removed",
     "deferred",
@@ -189,7 +222,9 @@ IMPROVEMENT_STATUSES = (
 EFFECTIVENESS_VERDICTS = (
     "pending",
     "effective",
+    "partially_effective",
     "ineffective",
+    "harmful",
     "continue_observing",
     "insufficient_evidence",
     "adapted",
@@ -778,11 +813,53 @@ def new_improvement(
     target_failure_modes: Optional[List[str]] = None,
     improvement_id: Optional[str] = None,
     success_criteria: str = "",
+    prior_experience_refs: Optional[List[str]] = None,
+    diagnosis_confidence: Optional[str] = None,
+    time_horizon: Optional[str] = None,
+    provider_scope: Optional[str] = None,
+    applicable_providers: Optional[List[str]] = None,
+    provider_compatibility_note: str = "",
+    applicability_conditions: Optional[List[str]] = None,
     hil_version: Optional[str] = None,
     repo_revision: Optional[str] = None,
     harness_revision: Optional[str] = None,
 ) -> Dict[str, Any]:
     now = utc_now_iso()
+    problem_block: Dict[str, Any] = {
+        "original_problem": original_problem.strip(),
+        "baseline_evidence": _clean_str_list(baseline_evidence),
+        "existing_relevant_capabilities": _clean_str_list(existing_relevant_capabilities),
+        "simpler_alternatives": _clean_str_list(simpler_alternatives),
+        "why_not_do_nothing": why_not_do_nothing.strip(),
+    }
+    clean_prior_refs = _clean_str_list(prior_experience_refs)
+    if clean_prior_refs:
+        problem_block["prior_experience_refs"] = clean_prior_refs
+    if diagnosis_confidence is not None:
+        problem_block["diagnosis_confidence"] = diagnosis_confidence.strip()
+
+    proposal_block: Dict[str, Any] = {
+        "intervention": intervention.strip(),
+        "expected_outcome": expected_outcome.strip(),
+        "success_criteria": success_criteria.strip(),
+        "estimated_cost": estimated_cost.strip(),
+        "priority": priority.strip(),
+        "verification_procedure": verification_procedure.strip(),
+        "rollback_criteria": rollback_criteria.strip(),
+        "remaining_uncertainty": remaining_uncertainty.strip(),
+    }
+    if time_horizon is not None:
+        proposal_block["time_horizon"] = time_horizon.strip()
+    clean_applicability = _clean_str_list(applicability_conditions)
+    if clean_applicability:
+        proposal_block["applicability_conditions"] = clean_applicability
+    if provider_scope is not None or applicable_providers or provider_compatibility_note.strip():
+        proposal_block["provider_compatibility"] = {
+            "scope": (provider_scope or "unknown").strip(),
+            "applicable_providers": _clean_str_list(applicable_providers),
+            "note": provider_compatibility_note.strip(),
+        }
+
     record: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "hil_version": (hil_version or __version__).strip(),
@@ -805,23 +882,8 @@ def new_improvement(
             "decided_at": None,
             "rationale": "",
         },
-        "problem": {
-            "original_problem": original_problem.strip(),
-            "baseline_evidence": _clean_str_list(baseline_evidence),
-            "existing_relevant_capabilities": _clean_str_list(existing_relevant_capabilities),
-            "simpler_alternatives": _clean_str_list(simpler_alternatives),
-            "why_not_do_nothing": why_not_do_nothing.strip(),
-        },
-        "proposal": {
-            "intervention": intervention.strip(),
-            "expected_outcome": expected_outcome.strip(),
-            "success_criteria": success_criteria.strip(),
-            "estimated_cost": estimated_cost.strip(),
-            "priority": priority.strip(),
-            "verification_procedure": verification_procedure.strip(),
-            "rollback_criteria": rollback_criteria.strip(),
-            "remaining_uncertainty": remaining_uncertainty.strip(),
-        },
+        "problem": problem_block,
+        "proposal": proposal_block,
         "validation": {
             "regression_verified_at": None,
             "regression_evidence": [],
@@ -866,10 +928,10 @@ def validate_improvement(record: Dict[str, Any]) -> None:
             f"Invalid outcome_type '{record.get('outcome_type')}'. "
             f"Allowed: {', '.join(IMPROVEMENT_OUTCOME_TYPES)}"
         )
-    if record.get("intervention_type") not in IMPROVEMENT_INTERVENTION_TYPES:
+    if not is_valid_intervention_type(record.get("intervention_type", "")):
         raise ValidationError(
             f"Invalid intervention_type '{record.get('intervention_type')}'. "
-            f"Allowed: {', '.join(IMPROVEMENT_INTERVENTION_TYPES)}"
+            f"Use a predefined type or extensible 'custom:<slug>'."
         )
     status = record.get("status")
     if status not in IMPROVEMENT_STATUSES:
@@ -886,6 +948,13 @@ def validate_improvement(record: Dict[str, Any]) -> None:
         raise ValidationError("Missing 'problem.original_problem'.")
     if not _clean_str_list(prob.get("baseline_evidence")):
         raise ValidationError("Missing 'problem.baseline_evidence' (at least one item required).")
+    if "diagnosis_confidence" in prob and prob["diagnosis_confidence"] not in DIAGNOSIS_CONFIDENCE_LEVELS:
+        raise ValidationError(
+            f"Invalid problem.diagnosis_confidence '{prob['diagnosis_confidence']}'. "
+            f"Allowed: {', '.join(DIAGNOSIS_CONFIDENCE_LEVELS)}"
+        )
+    if "prior_experience_refs" in prob and not isinstance(prob["prior_experience_refs"], list):
+        raise ValidationError("'problem.prior_experience_refs' must be a list when provided.")
 
     prop = record.get("proposal")
     if not isinstance(prop, dict):
@@ -897,32 +966,56 @@ def validate_improvement(record: Dict[str, Any]) -> None:
         raise ValidationError(f"Invalid proposal.estimated_cost '{prop.get('estimated_cost')}'.")
     if prop.get("priority") not in PRIORITY_LEVELS:
         raise ValidationError(f"Invalid proposal.priority '{prop.get('priority')}'.")
+    if "time_horizon" in prop and prop["time_horizon"] not in TIME_HORIZONS:
+        raise ValidationError(
+            f"Invalid proposal.time_horizon '{prop['time_horizon']}'. Allowed: {', '.join(TIME_HORIZONS)}"
+        )
+    if "applicability_conditions" in prop and not isinstance(prop["applicability_conditions"], list):
+        raise ValidationError("'proposal.applicability_conditions' must be a list when provided.")
+    if "provider_compatibility" in prop:
+        pc = prop["provider_compatibility"]
+        if not isinstance(pc, dict):
+            raise ValidationError("'proposal.provider_compatibility' must be a JSON object when provided.")
+        if pc.get("scope", "unknown") not in PROVIDER_SCOPES:
+            raise ValidationError(
+                f"Invalid proposal.provider_compatibility.scope '{pc.get('scope')}'. "
+                f"Allowed: {', '.join(PROVIDER_SCOPES)}"
+            )
 
     val = record.get("validation")
     if not isinstance(val, dict):
         raise ValidationError("Missing 'validation' object.")
 
     # Lifecycle guardrails: no blind self-modification, and separate regression vs real-world proof.
-    if status in ("implemented", "regression_verified", "observed_effective", "ineffective", "adapted", "removed"):
+    if status in (
+        "implemented",
+        "regression_verified",
+        "observed_effective",
+        "partially_effective",
+        "ineffective",
+        "harmful",
+        "adapted",
+        "removed",
+    ):
         if hd.get("decision") != "approved":
             raise ValidationError(
                 f"Approval guard: cannot move improvement to '{status}' without "
                 f"human_decision.decision='approved' (current: '{hd.get('decision')}')."
             )
 
-    if status in ("regression_verified", "observed_effective"):
+    if status in ("regression_verified", "observed_effective", "partially_effective"):
         if not _clean_str_list(val.get("regression_evidence")) or not str(val.get("actual_results", "")).strip():
             raise ValidationError(
                 f"Validation guard: status '{status}' requires non-empty "
                 f"'validation.regression_evidence' and 'validation.actual_results'."
             )
 
-    if status == "observed_effective":
+    if status in ("observed_effective", "partially_effective"):
         if not _clean_str_list(val.get("real_world_observations")):
             raise ValidationError(
-                "Validation guard: passing a regression test alone does not prove real-world "
-                "effectiveness. Status 'observed_effective' requires at least one entry in "
-                "'validation.real_world_observations'."
+                f"Validation guard: passing a regression test alone does not prove real-world "
+                f"effectiveness. Status '{status}' requires at least one entry in "
+                f"'validation.real_world_observations'."
             )
 
     verdict = val.get("effectiveness_verdict")

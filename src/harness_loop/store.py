@@ -862,6 +862,15 @@ class ProjectStore:
             _atomic_write_json(target, guarded)
             return guarded
 
+    def list_lessons(self) -> List[Dict[str, Any]]:
+        if not self.lessons_dir.is_dir():
+            return []
+        records: List[Dict[str, Any]] = []
+        for path in sorted(self.lessons_dir.glob("LES-*.json")):
+            records.append(_read_json(path))
+        records.sort(key=lambda r: (r.get("exported_at", ""), r.get("lesson_id", "")))
+        return records
+
     def save_lesson(self, lesson: Dict[str, Any], *, redact: bool = False) -> Path:
         with self._locked():
             self.init()
