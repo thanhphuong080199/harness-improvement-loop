@@ -1,6 +1,6 @@
-# Harness Improvement Loop (MVP — v0.3.0)
+# Harness Improvement Loop (MVP — v0.4.0)
 
-A lightweight, evidence-driven loop for continuously improving each repository's AI coding-agent development harness based on real failures, human corrections, and observed engineering friction.
+A lightweight, evidence-driven loop for continuously improving each repository's AI coding-agent development harness — including AI resource efficiency — based on real failures, human corrections, and observed engineering friction.
 
 - **Native Claude Code Plugin**: `.claude-plugin/plugin.json` + `.claude-plugin/marketplace.json` exposing `/harness-improvement-loop:observe` (auto-eligible + manual), `/harness-improvement-loop:audit` (manual-only), `/harness-improvement-loop:improve` (manual-only), and `/harness-improvement-loop:inventory` (manual-only baseline discovery).
 - **Reusable by Codex & Gemini**: The exact same `skills/{observe,audit,improve,inventory}` directories install project-locally into `.agents/skills/` via `hil install`.
@@ -51,10 +51,11 @@ See [docs/claude-code-plugin.md](docs/claude-code-plugin.md) for all 7 exact com
 ```bash
 /usr/bin/python3 -m unittest discover -s tests -v
 ```
-- **30 / 30 tests pass** on macOS built-in Python `3.9.6` and Homebrew Python `3.14.6`, covering:
+- **35 / 35 tests pass** on macOS built-in Python `3.9.6` and Homebrew Python `3.14.6`, covering:
   - All 13 representative failure/guardrail scenarios + CLI end-to-end (`tests/test_harness_loop.py`).
-  - Native Claude Code plugin manifest validation, real `claude 2.1.89` lifecycle (`marketplace add`, `install`, `list`, `disable`, `enable`, version bump `0.3.0` -> `0.3.1` + `update`, `uninstall`) in an isolated temp `HOME`, canonical primary-repo resolution across nested subdirs & linked Git worktrees (with incident survival after `git worktree remove`), true lazy init, private `.harness-loop/.gitignore` exclusion + intentional sanitized `--out` export, plugin cache write guard, and coexistence with mock `superpowers`/`ponytail` plugins (`tests/test_claude_plugin.py`).
-  - All 8 Initial Harness Inventory criteria: 0-incident init, 11-category discovery without secret leakage, multi-repo isolation, unknown-vs-missing epistemic discipline, audit cross-referencing, stable IDs on refresh, read-only config safety, and zero added auto-activation overhead (`tests/test_inventory.py`).
+  - Native Claude Code plugin manifest validation, real `claude 2.1.89` lifecycle (`marketplace add`, `install`, `list`, `disable`, `enable`, version bump `0.4.0` -> `0.4.1` + `update`, `uninstall`) in an isolated temp `HOME`, canonical primary-repo resolution across nested subdirs & linked Git worktrees (with incident survival after `git worktree remove`), true lazy init, private `.harness-loop/.gitignore` exclusion + intentional sanitized `--out` export, plugin cache write guard, and coexistence with mock `superpowers`/`ponytail` plugins (`tests/test_claude_plugin.py`).
+  - All 8 Initial Harness Inventory criteria (`tests/test_inventory.py`).
+  - AI Resource Management inventory discovery, measured-vs-estimated-vs-quota epistemic guards, value-vs-cost validation, audit clustering, and waste-elimination-first improvement policy (`tests/test_resource_management.py`).
 - Live interactive LLM skill activation and side-by-side testing with your real installed plugins remain **unverified until live session trials** (see [docs/live-trial-protocol.md](docs/live-trial-protocol.md)).
 
 ## Documentation Index

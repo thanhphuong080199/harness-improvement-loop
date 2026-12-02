@@ -1,6 +1,6 @@
 ---
 name: inventory
-description: Initialize, show, refresh, inspect, or update a project's on-demand Harness Inventory baseline (instructions, docs, skills, scripts, MCP configs, constraints, tests, CI, observability, handoff, and harness-loop records). Explicitly user-invoked only.
+description: Initialize, show, refresh, inspect, or update a project's on-demand Harness Inventory baseline (instructions, docs, skills, scripts, MCP configs, constraints, tests, CI, observability, handoff, harness-loop, and AI resource management). Explicitly user-invoked only.
 disable-model-invocation: true
 user-invocable: true
 ---

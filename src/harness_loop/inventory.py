@@ -28,6 +28,7 @@ CAPABILITY_CATEGORIES = (
     "observability_debugging",
     "task_and_handoff",
     "harness_improvement",
+    "resource_management",
 )
 
 CAPABILITY_SCOPES = ("global", "shared", "project_specific")
@@ -59,6 +60,7 @@ _CATEGORY_SHORT = {
     "observability_debugging": "obs",
     "task_and_handoff": "task",
     "harness_improvement": "hil",
+    "resource_management": "res",
 }
 
 
@@ -565,6 +567,165 @@ def _discover_project_capabilities(project_root: Path) -> List[Dict[str, Any]]:
         )
     )
 
+    # 12. Resource management capabilities (context budget, progressive disclosure, model/effort, targeted verification, checkpoint/resume)
+    always_loaded_bytes = 0
+    always_loaded_files: List[str] = []
+    for rel in ("CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "AGENTS.override.md", "GEMINI.md"):
+        p = root / rel
+        if p.is_file():
+            always_loaded_bytes += len(p.read_bytes())
+            always_loaded_files.append(rel)
+    if always_loaded_files:
+        limitations: List[str] = []
+        if always_loaded_bytes > 16384:
+            limitations.append(
+                f"Always-loaded instructions total {always_loaded_bytes} bytes (>16 KiB); "
+                f"risk of context dilution or Codex 32 KiB truncation."
+            )
+        caps.append(
+            _make_record(
+                category="resource_management",
+                name="context-budget:always-loaded-instructions",
+                purpose=(
+                    f"Always-loaded instruction footprint: {always_loaded_bytes} bytes across "
+                    f"{', '.join(always_loaded_files)}."
+                ),
+                location=always_loaded_files[0],
+                location_key="resource:always-loaded-instructions",
+                scope="project_specific",
+                discovery_mechanism="Targeted byte measurement of always-loaded instruction files",
+                invocation_mechanism="Loaded automatically at session start; measure via `hil measure`",
+                applicable_agents=["claude-code", "codex", "gemini"],
+                known_limitations=limitations,
+            )
+        )
+
+    # Progressive disclosure & skill activation overhead
+    skill_md_files: List[Path] = []
+    for base in (".claude/skills", ".agents/skills", ".gemini/skills", "skills"):
+        bdir = root / base
+        if bdir.is_dir():
+            skill_md_files.extend(sorted(bdir.glob("*/SKILL.md")))
+    if skill_md_files:
+        auto_bytes = 0
+        manual_count = 0
+        ref_dirs = 0
+        seen_real = set()
+        for smd in skill_md_files:
+            real_p = smd.resolve()
+            if real_p in seen_real:
+                continue
+            seen_real.add(real_p)
+            fm = _extract_frontmatter_bytes(smd)
+            if fm["disable_model_invocation"]:
+                manual_count += 1
+            else:
+                auto_bytes += fm["frontmatter_bytes"]
+            if (smd.parent / "references").is_dir():
+                ref_dirs += 1
+        caps.append(
+            _make_record(
+                category="resource_management",
+                name="progressive-disclosure:skills",
+                purpose=(
+                    f"{len(seen_real)} unique skill(s) discovered: auto-eligible Level-1 frontmatter={auto_bytes} B, "
+                    f"manual-only={manual_count}, Level-3 references dirs={ref_dirs}."
+                ),
+                location=str(skill_md_files[0].parent.parent.relative_to(root)),
+                location_key="resource:progressive-disclosure-skills",
+                scope="shared" if (root / "skills").is_dir() else "project_specific",
+                discovery_mechanism="Targeted frontmatter & references/ inspection across skill dirs",
+                invocation_mechanism="Progressive disclosure (L1 metadata -> L2 SKILL.md -> L3 references/); measure via `hil measure`",
+                applicable_agents=["claude-code", "codex", "gemini"],
+            )
+        )
+
+    # Model selection & reasoning effort config (non-secret keys ONLY — never auth/tokens!)
+    for rel, agents, keys in (
+        (".claude/settings.json", ["claude-code"], ("model", "effortLevel", "cleanupPeriodDays")),
+        (".claude/settings.local.json", ["claude-code"], ("model", "effortLevel", "cleanupPeriodDays")),
+        (".gemini/settings.json", ["gemini"], ("model", "maxSessionTurns")),
+    ):
+        p = root / rel
+        if not p.is_file():
+            continue
+        data, _ = _safe_read_json(p)
+        if not data:
+            continue
+        found = {k: data[k] for k in keys if k in data and not isinstance(data[k], dict)}
+        if found:
+            summary = ", ".join(f"{k}={v}" for k, v in sorted(found.items()))
+            caps.append(
+                _make_record(
+                    category="resource_management",
+                    name=f"model-config:{rel}",
+                    purpose=f"Project agent resource/model settings ({summary}).",
+                    location=rel,
+                    location_key=f"resource:model-config:{rel}",
+                    scope="project_specific",
+                    discovery_mechanism=f"Targeted non-secret key inspection in {rel}",
+                    invocation_mechanism="Applied automatically by agent runtime",
+                    applicable_agents=agents,
+                )
+            )
+
+    # Targeted verification / fast-subset runners
+    targeted_runners = [rel for rel in ("Makefile", "justfile", "pytest.ini", "pyproject.toml", "package.json") if (root / rel).is_file()]
+    if targeted_runners:
+        caps.append(
+            _make_record(
+                category="resource_management",
+                name="targeted-verification:entry-points",
+                purpose=(
+                    f"Targeted test/check entry points available via {', '.join(targeted_runners)} "
+                    f"(enables scoped verification instead of full-suite runs on every edit)."
+                ),
+                location=targeted_runners[0],
+                location_key="resource:targeted-verification",
+                scope="project_specific",
+                discovery_mechanism="Targeted manifest check for scoped test/build runners",
+                invocation_mechanism="Invoke specific test file/target before running full CI suite",
+                applicable_agents=["claude-code", "codex", "gemini"],
+                known_limitations=["Presence of test runners does not guarantee fast/scoped targets are documented or used."],
+            )
+        )
+
+    # Checkpoint and resume artifacts
+    checkpoint_files = [rel for rel in ("HANDOFF.md", "PROGRESS.md", "TODO.md") if (root / rel).is_file()]
+    if checkpoint_files:
+        caps.append(
+            _make_record(
+                category="resource_management",
+                name="checkpoint-resume:project-artifacts",
+                purpose=f"Project checkpoint/handoff files present: {', '.join(checkpoint_files)}.",
+                location=checkpoint_files[0],
+                location_key="resource:checkpoint-resume",
+                scope="project_specific",
+                discovery_mechanism="Targeted check for session handoff/checkpoint files",
+                invocation_mechanism="Read/update at context compaction or session resume boundaries",
+                applicable_agents=["claude-code", "codex", "gemini"],
+            )
+        )
+
+    # Local overhead measurement CLI (`hil measure`)
+    caps.append(
+        _make_record(
+            category="resource_management",
+            name="overhead-visibility:hil-measure",
+            purpose="Deterministic measurement of always-loaded bytes and skill progressive-disclosure tiers (`hil measure`).",
+            location=".harness-loop",
+            location_key="resource:hil-measure",
+            scope="shared",
+            discovery_mechanism="Built-in Harness Improvement Loop CLI capability",
+            invocation_mechanism="Run `hil measure` on demand (bytes measured from disk; tokens heuristic only)",
+            applicable_agents=["claude-code", "codex", "gemini"],
+            known_limitations=[
+                "Measures local context/skill bytes only; does not query provider billing/subscription quota APIs. "
+                "Use native provider tools (e.g. Claude Code /cost, /context, /compact) for runtime token/quota visibility."
+            ],
+        )
+    )
+
     return caps
 
 
@@ -691,7 +852,12 @@ def _compute_category_coverage(
             coverage[cat] = "partially_available"
         elif "unknown" in statuses:
             coverage[cat] = "unknown"
-        elif not include_user and cat in ("mcp_integrations", "skills_plugins_workflows", "observability_debugging"):
+        elif not include_user and cat in (
+            "mcp_integrations",
+            "skills_plugins_workflows",
+            "observability_debugging",
+            "resource_management",
+        ):
             # Could exist at user/runtime level which was not inspected -> unknown, NOT absent!
             coverage[cat] = "unknown"
         else:

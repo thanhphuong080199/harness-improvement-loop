@@ -254,7 +254,7 @@ class TestClaudeCodePluginPackaging(unittest.TestCase):
 
         r_list = _run_claude(self.claude_bin, ["plugin", "list"], fake_home)
         self.assertIn("harness-improvement-loop@harness-improvement-loop-marketplace", r_list.stdout)
-        self.assertIn("0.3.0", r_list.stdout)
+        self.assertIn("0.4.0", r_list.stdout)
         self.assertIn("enabled", r_list.stdout)
 
         # 2. Locate cached plugin binary & execute it against TWO separate repositories
@@ -265,7 +265,7 @@ class TestClaudeCodePluginPackaging(unittest.TestCase):
             / "cache"
             / "harness-improvement-loop-marketplace"
             / "harness-improvement-loop"
-            / "0.3.0"
+            / "0.4.0"
         )
         cached_hil = cached_root / "bin" / "hil"
         self.assertTrue(cached_hil.is_file(), f"Cached hil not found at {cached_hil}")
@@ -370,10 +370,10 @@ class TestClaudeCodePluginPackaging(unittest.TestCase):
         )
         self.assertEqual(r_en.returncode, 0, r_en.stderr)
 
-        # 4. Simulate version bump 0.3.0 -> 0.3.1 and run marketplace update + plugin update
+        # 4. Simulate version bump 0.4.0 -> 0.4.1 and run marketplace update + plugin update
         for rel in (".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"):
             p = plugin_src / rel
-            p.write_text(p.read_text(encoding="utf-8").replace("0.3.0", "0.3.1"), encoding="utf-8")
+            p.write_text(p.read_text(encoding="utf-8").replace("0.4.0", "0.4.1"), encoding="utf-8")
 
         r_mu = _run_claude(
             self.claude_bin,
@@ -389,7 +389,7 @@ class TestClaudeCodePluginPackaging(unittest.TestCase):
         )
         self.assertEqual(r_upd.returncode, 0, r_upd.stderr + r_upd.stdout)
         r_list3 = _run_claude(self.claude_bin, ["plugin", "list"], fake_home)
-        self.assertIn("0.3.1", r_list3.stdout)
+        self.assertIn("0.4.1", r_list3.stdout)
 
         # Incident data in both repos is 100% preserved after plugin update
         self.assertEqual(ProjectStore(repo_a).get_incident(inc_a_id)["incident_id"], inc_a_id)

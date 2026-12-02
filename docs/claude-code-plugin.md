@@ -1,6 +1,6 @@
 # Native Claude Code Plugin Guide
 
-Harness Improvement Loop is packaged as a native Claude Code plugin (`harness-improvement-loop`, v0.3.0) with a self-hosted marketplace manifest (`harness-improvement-loop-marketplace`) while keeping the same canonical skills reusable by OpenAI Codex and Gemini CLI.
+Harness Improvement Loop is packaged as a native Claude Code plugin (`harness-improvement-loop`, v0.4.0) with a self-hosted marketplace manifest (`harness-improvement-loop-marketplace`) while keeping the same canonical skills reusable by OpenAI Codex and Gemini CLI.
 
 ## 1. Plugin Layout & Exposed Capabilities
 

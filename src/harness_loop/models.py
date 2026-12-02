@@ -26,6 +26,7 @@ INCIDENT_CATEGORIES = (
     "repeated_knowledge",
     "context_loss",
     "excessive_complexity_or_cost",
+    "resource_inefficiency",
     "other",
 )
 
@@ -54,6 +55,12 @@ SUSPECTED_HARNESS_GAPS = (
     "excessive_context_consumption",
     "conflicting_instructions",
     "inappropriate_model_selection",
+    "redundant_context_or_research",
+    "unnecessary_skill_activation",
+    "excessive_subagent_usage",
+    "unbounded_retry_loop",
+    "expensive_verification_workflow",
+    "missing_resource_visibility",
     "unknown",
 )
 
@@ -99,9 +106,25 @@ IMPROVEMENT_INTERVENTION_TYPES = (
     "approval_or_permission_boundary",
     "dev_environment_setup",
     "remove_harness_complexity",
+    "targeted_verification_workflow",
+    "context_or_skill_pruning",
+    "retry_or_stopping_guardrail",
+    "checkpoint_or_handoff_workflow",
+    "model_or_effort_guidance",
     "none",
     "other",
 )
+
+TASK_OUTCOMES = (
+    "completed_cleanly",
+    "completed_with_rework",
+    "interrupted_by_resource_limit",
+    "abandoned",
+    "failed",
+    "unknown",
+)
+
+TASK_COMPLEXITIES = ("low", "medium", "high", "unknown")
 
 IMPROVEMENT_STATUSES = (
     "proposed",
@@ -144,6 +167,113 @@ def _clean_str_list(values: Optional[List[str]]) -> List[str]:
     return out
 
 
+def build_resource_evidence(
+    *,
+    model: str = "",
+    reasoning_effort: str = "",
+    task_type: str = "",
+    task_complexity: str = "unknown",
+    task_outcome: str = "unknown",
+    measured_input_tokens: Optional[int] = None,
+    measured_output_tokens: Optional[int] = None,
+    measured_total_tokens: Optional[int] = None,
+    measured_source: str = "",
+    estimated_total_tokens: Optional[int] = None,
+    estimated_basis: str = "",
+    observed_quota_consumption: str = "",
+    execution_duration_seconds: Optional[float] = None,
+    activated_skills: Optional[List[str]] = None,
+    rework_and_interventions: str = "",
+    suspected_overhead_sources: Optional[List[str]] = None,
+    value_vs_cost_assessment: str = "",
+) -> Dict[str, Any]:
+    """Construct a structured resource_evidence block separating measured, observed, estimated, and hypothesized data."""
+    return {
+        "model": model.strip(),
+        "reasoning_effort": reasoning_effort.strip(),
+        "task_type": task_type.strip(),
+        "task_complexity": task_complexity.strip() or "unknown",
+        "task_outcome": task_outcome.strip() or "unknown",
+        "measured_tokens": {
+            "input": measured_input_tokens,
+            "output": measured_output_tokens,
+            "total": measured_total_tokens,
+            "source": measured_source.strip(),
+        },
+        "estimated_tokens": {
+            "total": estimated_total_tokens,
+            "basis": estimated_basis.strip(),
+        },
+        "observed_quota_consumption": observed_quota_consumption.strip(),
+        "execution_duration_seconds": execution_duration_seconds,
+        "activated_skills": _clean_str_list(activated_skills),
+        "rework_and_interventions": rework_and_interventions.strip(),
+        "suspected_overhead_sources": _clean_str_list(suspected_overhead_sources),
+        "value_vs_cost_assessment": value_vs_cost_assessment.strip(),
+    }
+
+
+def validate_resource_evidence(
+    evidence: Dict[str, Any],
+    *,
+    require_value_assessment: bool = False,
+) -> None:
+    """Enforce epistemic rules on resource evidence: never invent measured tokens or conflate high usage with failure."""
+    if not isinstance(evidence, dict):
+        raise ValidationError("'resource_evidence' must be a JSON object when provided.")
+
+    complexity = evidence.get("task_complexity", "unknown")
+    if complexity not in TASK_COMPLEXITIES:
+        raise ValidationError(
+            f"Invalid resource_evidence.task_complexity '{complexity}'. Allowed: {', '.join(TASK_COMPLEXITIES)}"
+        )
+
+    outcome = evidence.get("task_outcome", "unknown")
+    if outcome not in TASK_OUTCOMES:
+        raise ValidationError(
+            f"Invalid resource_evidence.task_outcome '{outcome}'. Allowed: {', '.join(TASK_OUTCOMES)}"
+        )
+
+    measured = evidence.get("measured_tokens") or {}
+    if not isinstance(measured, dict):
+        raise ValidationError("resource_evidence.measured_tokens must be an object.")
+    has_measured_num = any(
+        measured.get(k) is not None for k in ("input", "output", "total")
+    )
+    for k in ("input", "output", "total"):
+        val = measured.get(k)
+        if val is not None and (not isinstance(val, int) or isinstance(val, bool) or val < 0):
+            raise ValidationError(f"resource_evidence.measured_tokens.{k} must be a non-negative integer.")
+    if has_measured_num and not str(measured.get("source", "")).strip():
+        raise ValidationError(
+            "Epistemic guard: measured token counts require a non-empty 'measured_tokens.source' "
+            "(e.g. 'claude /cost output'). Do not invent unattributed measured metrics; use 'estimated_tokens' for estimates."
+        )
+
+    estimated = evidence.get("estimated_tokens") or {}
+    if not isinstance(estimated, dict):
+        raise ValidationError("resource_evidence.estimated_tokens must be an object.")
+    est_total = estimated.get("total")
+    if est_total is not None:
+        if not isinstance(est_total, int) or isinstance(est_total, bool) or est_total < 0:
+            raise ValidationError("resource_evidence.estimated_tokens.total must be a non-negative integer.")
+        if not str(estimated.get("basis", "")).strip():
+            raise ValidationError(
+                "Epistemic guard: estimated_tokens.total requires 'estimated_tokens.basis' explaining how it was estimated."
+            )
+
+    dur = evidence.get("execution_duration_seconds")
+    if dur is not None and (not isinstance(dur, (int, float)) or isinstance(dur, bool) or dur < 0):
+        raise ValidationError("resource_evidence.execution_duration_seconds must be a non-negative number.")
+
+    if require_value_assessment:
+        if not str(evidence.get("value_vs_cost_assessment", "")).strip():
+            raise ValidationError(
+                "Value-vs-cost guard: resource_inefficiency incidents require 'resource_evidence.value_vs_cost_assessment' "
+                "explaining why consumption was disproportionate to task complexity, output quality, and engineering value."
+            )
+
+
 def new_incident(
     *,
     project_id: str,
@@ -165,6 +295,7 @@ def new_incident(
     root_cause_verification_evidence: Optional[List[str]] = None,
     related_incidents: Optional[List[str]] = None,
     harness_engineering_concepts: Optional[List[str]] = None,
+    resource_evidence: Optional[Dict[str, Any]] = None,
     incident_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     now = utc_now_iso()
@@ -205,6 +336,8 @@ def new_incident(
         "validation_evidence": [],
         "redactions_applied": [],
     }
+    if resource_evidence is not None:
+        record["resource_evidence"] = resource_evidence
     validate_incident(record)
     return record
 
@@ -290,6 +423,18 @@ def validate_incident(record: Dict[str, Any]) -> None:
                 f"root_cause_status='{rc_status}'. Record suspected explanations in "
                 f"'analysis.hypotheses' instead."
             )
+
+    if record.get("category") == "resource_inefficiency":
+        res_ev = record.get("resource_evidence")
+        if res_ev is None:
+            raise ValidationError(
+                "Value-vs-cost guard: category='resource_inefficiency' requires a 'resource_evidence' "
+                "object with 'value_vs_cost_assessment' so high usage is not misclassified as a failure "
+                "without considering task complexity, output quality, and engineering value."
+            )
+        validate_resource_evidence(res_ev, require_value_assessment=True)
+    elif record.get("resource_evidence") is not None:
+        validate_resource_evidence(record["resource_evidence"], require_value_assessment=False)
 
 
 def new_improvement(

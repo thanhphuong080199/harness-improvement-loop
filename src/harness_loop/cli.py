@@ -44,7 +44,10 @@ from .models import (
     ROOT_CAUSE_STATUSES,
     SEVERITIES,
     SUSPECTED_HARNESS_GAPS,
+    TASK_COMPLEXITIES,
+    TASK_OUTCOMES,
     ValidationError,
+    build_resource_evidence,
     new_improvement,
     new_incident,
     utc_now_iso,
@@ -82,6 +85,52 @@ def _cmd_init(args: argparse.Namespace) -> int:
 def _cmd_capture(args: argparse.Namespace) -> int:
     store = _store_from_args(args)
     project_id = args.project_id or store.get_project_id()
+
+    has_res = any(
+        [
+            args.model,
+            args.reasoning_effort,
+            args.task_type,
+            args.task_complexity,
+            args.task_outcome,
+            args.measured_input_tokens is not None,
+            args.measured_output_tokens is not None,
+            args.measured_total_tokens is not None,
+            args.measured_source,
+            args.estimated_total_tokens is not None,
+            args.estimated_basis,
+            args.observed_quota,
+            args.duration_seconds is not None,
+            args.activated_skill,
+            args.rework,
+            args.overhead_source,
+            args.value_vs_cost,
+        ]
+    )
+    resource_evidence = (
+        build_resource_evidence(
+            model=args.model or "",
+            reasoning_effort=args.reasoning_effort or "",
+            task_type=args.task_type or "",
+            task_complexity=args.task_complexity or "unknown",
+            task_outcome=args.task_outcome or "unknown",
+            measured_input_tokens=args.measured_input_tokens,
+            measured_output_tokens=args.measured_output_tokens,
+            measured_total_tokens=args.measured_total_tokens,
+            measured_source=args.measured_source or "",
+            estimated_total_tokens=args.estimated_total_tokens,
+            estimated_basis=args.estimated_basis or "",
+            observed_quota_consumption=args.observed_quota or "",
+            execution_duration_seconds=args.duration_seconds,
+            activated_skills=args.activated_skill,
+            rework_and_interventions=args.rework or "",
+            suspected_overhead_sources=args.overhead_source,
+            value_vs_cost_assessment=args.value_vs_cost or "",
+        )
+        if has_res
+        else None
+    )
+
     rec = new_incident(
         project_id=project_id,
         coding_agent=args.agent,
@@ -102,6 +151,7 @@ def _cmd_capture(args: argparse.Namespace) -> int:
         root_cause_verification_evidence=args.root_cause_evidence,
         related_incidents=args.related,
         harness_engineering_concepts=args.concept,
+        resource_evidence=resource_evidence,
     )
     saved, similar = store.save_incident(
         rec,
@@ -607,6 +657,27 @@ def build_parser() -> argparse.ArgumentParser:
     sp_cap.add_argument("--root-cause-evidence", action="append", help="Verification evidence for confirmed root cause")
     sp_cap.add_argument("--related", action="append", help="Related incident ID (repeatable)")
     sp_cap.add_argument("--concept", action="append", help="Relevant Harness Engineering concept (repeatable)")
+    # Optional AI Resource Management evidence flags
+    sp_cap.add_argument("--model", help="Model used (e.g. claude-sonnet-4-6, gpt-5)")
+    sp_cap.add_argument("--reasoning-effort", help="Reasoning effort level (e.g. low, medium, high)")
+    sp_cap.add_argument("--task-type", help="Task type (e.g. bugfix, refactor, research)")
+    sp_cap.add_argument("--task-complexity", choices=TASK_COMPLEXITIES)
+    sp_cap.add_argument("--task-outcome", choices=TASK_OUTCOMES)
+    sp_cap.add_argument("--measured-input-tokens", type=int)
+    sp_cap.add_argument("--measured-output-tokens", type=int)
+    sp_cap.add_argument("--measured-total-tokens", type=int)
+    sp_cap.add_argument("--measured-source", help="Source of measured tokens (required if measured tokens given)")
+    sp_cap.add_argument("--estimated-total-tokens", type=int)
+    sp_cap.add_argument("--estimated-basis", help="Basis for estimated token figure")
+    sp_cap.add_argument("--observed-quota", help="User-reported subscription quota observation (distinct from tokens)")
+    sp_cap.add_argument("--duration-seconds", type=float, help="Observed execution duration in seconds")
+    sp_cap.add_argument("--activated-skill", action="append", help="Activated skill name (repeatable)")
+    sp_cap.add_argument("--rework", help="Summary of rework and human interventions")
+    sp_cap.add_argument("--overhead-source", action="append", help="Suspected source of resource overhead (repeatable)")
+    sp_cap.add_argument(
+        "--value-vs-cost",
+        help="Why resource consumption was disproportionate to task complexity, quality, and value",
+    )
     sp_cap.add_argument("--redact", action="store_true", help="Automatically redact detected secrets")
     sp_cap.add_argument("--force-new", action="store_true", help="Create new incident even if similar exists")
     sp_cap.add_argument("--json", action="store_true")

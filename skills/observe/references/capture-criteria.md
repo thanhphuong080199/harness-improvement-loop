@@ -16,7 +16,25 @@ Capture an incident when one or more of the following occurs:
 - Agent repeatedly hits the same local environment setup/tooling issue (`recurring_env_issue`).
 - User must repeat project-specific knowledge across sessions (`repeated_knowledge`).
 - Context loss causes duplicated or incorrect work (`context_loss`).
-- Unnecessary complexity or excessive resource/context consumption creates friction (`excessive_complexity_or_cost`).
+- Unnecessary complexity or excessive resource/context consumption creates friction (`excessive_complexity_or_cost` / `resource_inefficiency`).
+
+### Resource-Related Failure Signals (`category = resource_inefficiency`)
+
+Capture when resource usage is **disproportionate to task complexity, output quality, and expected engineering value**:
+- Unexpected subscription quota exhaustion.
+- Excessive context consumption or redundant file reads / broad research.
+- Unnecessary skill activation or excessive subagent usage.
+- Repeated unsuccessful execution/retry loops.
+- Inappropriate model or reasoning-effort selection.
+- Excessively expensive verification workflows (e.g., running full slow suites for tiny isolated edits).
+- Interrupted tasks caused by resource/context/quota limits.
+
+**Do NOT classify high resource consumption as a failure** on a legitimately complex, high-value task that delivered strong output quality.
+
+**Resource Evidence Epistemic Rules:**
+- Separate **measured tokens** (MUST cite `--measured-source`, e.g., `claude /cost output`), **user-reported subscription quota** (`--observed-quota` — never assume quota maps 1:1 to token counts), **estimates** (`--estimated-total-tokens` + `--estimated-basis`), and **suspected overhead hypotheses** (`--overhead-source`).
+- Always provide `--value-vs-cost` when using `--category resource_inefficiency`.
+- Never invent usage metrics or access provider auth secrets.
 
 ## 2. Noise Signals (DO NOT Capture)
 

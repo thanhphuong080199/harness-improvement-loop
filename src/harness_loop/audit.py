@@ -185,6 +185,44 @@ def evaluate_proposal_proportion(
                 "prefer 'experiment_first' or verifying root cause before adding permanent harness complexity."
             )
 
+    # Resource optimization policy guardrails
+    int_type = improvement.get("intervention_type")
+    prop_text = (
+        str(improvement.get("proposal", {}).get("intervention", ""))
+        + " "
+        + str(improvement.get("proposal", {}).get("verification_procedure", ""))
+    ).lower()
+
+    if int_type == "model_or_effort_guidance":
+        alt_text = " ".join(simpler_alts).lower()
+        if not any(k in alt_text for k in ("eliminat", "prun", "target", "cache", "redundant", "scope", "subagent")):
+            warnings.append(
+                "Resource policy: prefer eliminating unnecessary work (redundant reads, bloated context, "
+                "unnecessary skills/subagents, broad verification) before reducing model/reasoning effort. "
+                "Document why waste-elimination alternatives were insufficient."
+            )
+        verify_text = str(improvement.get("proposal", {}).get("verification_procedure", "")).lower()
+        if not any(k in verify_text for k in ("correct", "quality", "test", "pass", "regression", "accuracy")):
+            warnings.append(
+                "Resource policy: verify that changing model or reasoning effort preserves or improves "
+                "task correctness in 'proposal.verification_procedure'."
+            )
+
+    forbidden_mvp_phrases = (
+        ("automatic model routing", "automatic model routing"),
+        ("auto-routing", "automatic model routing"),
+        ("continuous telemetry", "continuous telemetry collection"),
+        ("telemetry daemon", "continuous telemetry collection"),
+        ("external monitoring", "external monitoring services"),
+        ("hard budget", "hard budget enforcement"),
+    )
+    for needle, label in forbidden_mvp_phrases:
+        if needle in prop_text:
+            warnings.append(
+                f"MVP scope guard: proposal mentions '{label}', which is out of scope for the lightweight MVP. "
+                f"Prefer eliminating unnecessary work using native agent capabilities."
+            )
+
     return warnings
 
 

@@ -33,3 +33,14 @@ Choose the **smallest effective intervention** that addresses the verified or we
 - Prefer **improving or deleting** an ineffective harness artifact over stacking a new one on top.
 - Require explicit **rollback or removal criteria** on every proposed improvement (e.g., "Remove if zero catches over 20 sessions or if false positives exceed 2 per week").
 - Never conflate passing a regression test (`regression_verified`) with proven real-world improvement (`observed_effective`).
+
+## 4. AI Resource Optimization Policy
+
+When auditing `resource_inefficiency` / `excessive_complexity_or_cost` incidents:
+
+1. **Eliminate unnecessary work BEFORE reducing reasoning quality**:
+   - Prefer `context_or_skill_pruning` (shrinking always-loaded instructions, marking manual skills `disable-model-invocation: true`, removing redundant reads/subagents), `targeted_verification_workflow` (fast scoped checks before full suite), `retry_or_stopping_guardrail`, or `checkpoint_or_handoff_workflow` over indiscriminately downgrading model/reasoning effort.
+2. **Preserve or improve correctness**:
+   - Every resource optimization proposal (especially `model_or_effort_guidance`) must explicitly state how task correctness/output quality will be verified.
+3. **Out of scope for MVP (do NOT propose)**:
+   - Automatic model routing, external monitoring services, continuous telemetry collection, hard budget enforcement, or bypassing provider limits / reading auth secrets. Reuse native provider visibility (`/cost`, `/context`, `/compact`, `/resume`) and local `hil measure`.
