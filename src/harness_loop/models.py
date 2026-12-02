@@ -7,7 +7,7 @@ import re
 import secrets
 from typing import Any, Dict, List, Optional
 
-from . import SCHEMA_VERSION
+from . import SCHEMA_VERSION, __version__
 from .taxonomy import (
     ALTERNATIVE_EXPLANATION_DOMAINS,
     DEGRADATION_CANDIDATE_INTERVENTIONS,
@@ -155,16 +155,49 @@ TASK_OUTCOMES = (
 
 TASK_COMPLEXITIES = ("low", "medium", "high", "unknown")
 
+TASK_CATEGORIES = (
+    "feature",
+    "bugfix",
+    "refactor",
+    "test",
+    "docs",
+    "ops",
+    "investigation",
+    "harness",
+    "other",
+    "unknown",
+)
+
+TASK_SAMPLING_MODES = ("routine", "sampled", "incident_linked", "unknown")
+
+OBSERVER_FEEDBACK_TYPES = ("missed_incident", "false_positive", "session_spot_check")
+
 IMPROVEMENT_STATUSES = (
     "proposed",
     "approved",
     "implemented",
     "regression_verified",
     "observed_effective",
+    "ineffective",
+    "adapted",
+    "removed",
     "deferred",
     "rejected",
     "rolled_back",
 )
+
+EFFECTIVENESS_VERDICTS = (
+    "pending",
+    "effective",
+    "ineffective",
+    "continue_observing",
+    "insufficient_evidence",
+    "adapted",
+    "removed",
+    "rolled_back",
+)
+
+COST_IMPACTS = ("decreased", "neutral", "increased", "unknown")
 
 HUMAN_DECISIONS = ("pending", "approved", "deferred", "rejected")
 
@@ -173,6 +206,27 @@ PRIORITY_LEVELS = ("low", "medium", "high")
 
 INCIDENT_ID_RE = re.compile(r"^INC-\d{8}-[a-f0-9]{4,}$")
 IMPROVEMENT_ID_RE = re.compile(r"^IMP-\d{8}-[a-f0-9]{4,}$")
+TASK_ID_RE = re.compile(r"^TSK-\d{8}-[a-f0-9]{4,}$")
+FEEDBACK_ID_RE = re.compile(r"^OBS-\d{8}-[a-f0-9]{4,}$")
+
+
+def append_status_history(
+    record: Dict[str, Any],
+    status: str,
+    *,
+    note: str = "",
+    timestamp: Optional[str] = None,
+) -> None:
+    """Append an immutable lifecycle transition entry without duplicating identical consecutive transitions."""
+    ts = (timestamp or utc_now_iso()).strip()
+    history = record.setdefault("status_history", [])
+    if not isinstance(history, list):
+        history = []
+        record["status_history"] = history
+    entry: Dict[str, Any] = {"timestamp": ts, "status": status}
+    if note.strip():
+        entry["note"] = note.strip()
+    history.append(entry)
 
 
 def utc_now_iso() -> str:
@@ -495,10 +549,17 @@ def new_incident(
     degradation_evidence: Optional[Dict[str, Any]] = None,
     invocation_source: str = "manual",
     incident_id: Optional[str] = None,
+    task_id: Optional[str] = None,
+    hil_version: Optional[str] = None,
+    repo_revision: Optional[str] = None,
+    harness_revision: Optional[str] = None,
 ) -> Dict[str, Any]:
     now = utc_now_iso()
     record: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
+        "hil_version": (hil_version or __version__).strip(),
+        "repo_revision": repo_revision.strip() if isinstance(repo_revision, str) and repo_revision.strip() else None,
+        "harness_revision": harness_revision.strip() if isinstance(harness_revision, str) and harness_revision.strip() else None,
         "incident_id": incident_id or generate_id("INC"),
         "timestamp": now,
         "updated_at": now,
@@ -510,6 +571,7 @@ def new_incident(
         "classification": classification.strip(),
         "severity": severity.strip(),
         "resolution_status": "open",
+        "status_history": [{"timestamp": now, "status": "open"}],
         "taxonomy": build_taxonomy_tags(
             concerns=concerns,
             failure_modes=failure_modes,
@@ -537,6 +599,7 @@ def new_incident(
         "links": {
             "related_incidents": _clean_str_list(related_incidents),
             "proposed_improvement_id": None,
+            "task_id": task_id.strip() if isinstance(task_id, str) and task_id.strip() else None,
         },
         "validation_evidence": [],
         "redactions_applied": [],
@@ -714,18 +777,29 @@ def new_improvement(
     target_concerns: Optional[List[str]] = None,
     target_failure_modes: Optional[List[str]] = None,
     improvement_id: Optional[str] = None,
+    success_criteria: str = "",
+    hil_version: Optional[str] = None,
+    repo_revision: Optional[str] = None,
+    harness_revision: Optional[str] = None,
 ) -> Dict[str, Any]:
     now = utc_now_iso()
     record: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
+        "hil_version": (hil_version or __version__).strip(),
+        "repo_revision": repo_revision.strip() if isinstance(repo_revision, str) and repo_revision.strip() else None,
+        "harness_revision": harness_revision.strip() if isinstance(harness_revision, str) and harness_revision.strip() else None,
         "improvement_id": improvement_id or generate_id("IMP"),
         "created_at": now,
         "updated_at": now,
+        "implemented_at": None,
+        "rolled_back_at": None,
+        "removed_at": None,
         "project_id": project_id.strip(),
         "motivating_incidents": _clean_str_list(motivating_incidents),
         "outcome_type": outcome_type.strip(),
         "intervention_type": intervention_type.strip(),
         "status": "proposed",
+        "status_history": [{"timestamp": now, "status": "proposed"}],
         "human_decision": {
             "decision": "pending",
             "decided_at": None,
@@ -741,6 +815,7 @@ def new_improvement(
         "proposal": {
             "intervention": intervention.strip(),
             "expected_outcome": expected_outcome.strip(),
+            "success_criteria": success_criteria.strip(),
             "estimated_cost": estimated_cost.strip(),
             "priority": priority.strip(),
             "verification_procedure": verification_procedure.strip(),
@@ -753,6 +828,9 @@ def new_improvement(
             "actual_results": "",
             "real_world_observed_at": None,
             "real_world_observations": [],
+            "effectiveness_verdict": "pending",
+            "observed_cost_impact": "unknown",
+            "cost_impact_note": "",
             "remaining_limitations": "",
         },
         "harness_engineering_concepts": _clean_str_list(harness_engineering_concepts),
@@ -825,7 +903,7 @@ def validate_improvement(record: Dict[str, Any]) -> None:
         raise ValidationError("Missing 'validation' object.")
 
     # Lifecycle guardrails: no blind self-modification, and separate regression vs real-world proof.
-    if status in ("implemented", "regression_verified", "observed_effective"):
+    if status in ("implemented", "regression_verified", "observed_effective", "ineffective", "adapted", "removed"):
         if hd.get("decision") != "approved":
             raise ValidationError(
                 f"Approval guard: cannot move improvement to '{status}' without "
@@ -847,5 +925,194 @@ def validate_improvement(record: Dict[str, Any]) -> None:
                 "'validation.real_world_observations'."
             )
 
+    verdict = val.get("effectiveness_verdict")
+    if verdict is not None and verdict not in EFFECTIVENESS_VERDICTS:
+        raise ValidationError(
+            f"Invalid validation.effectiveness_verdict '{verdict}'. Allowed: {', '.join(EFFECTIVENESS_VERDICTS)}"
+        )
+
+    cost_impact = val.get("observed_cost_impact")
+    if cost_impact is not None and cost_impact not in COST_IMPACTS:
+        raise ValidationError(
+            f"Invalid validation.observed_cost_impact '{cost_impact}'. Allowed: {', '.join(COST_IMPACTS)}"
+        )
+
     if record.get("taxonomy") is not None:
         validate_taxonomy_tags(record["taxonomy"])
+
+
+def new_task(
+    *,
+    project_id: str,
+    summary: str,
+    outcome: str = "unknown",
+    coding_agent: str = "unknown",
+    task_category: str = "unknown",
+    task_complexity: str = "unknown",
+    model: str = "",
+    reasoning_effort: str = "",
+    first_pass_success: Optional[bool] = None,
+    human_corrections: Optional[int] = None,
+    related_incidents: Optional[List[str]] = None,
+    verification_evidence: Optional[List[str]] = None,
+    resource_evidence: Optional[Dict[str, Any]] = None,
+    sampling_mode: str = "routine",
+    started_at: Optional[str] = None,
+    completed_at: Optional[str] = None,
+    hil_version: Optional[str] = None,
+    repo_revision: Optional[str] = None,
+    harness_revision: Optional[str] = None,
+    task_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Construct a lightweight task outcome record (denominator for rate metrics)."""
+    now = utc_now_iso()
+    record: Dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "hil_version": (hil_version or __version__).strip(),
+        "repo_revision": repo_revision.strip() if isinstance(repo_revision, str) and repo_revision.strip() else None,
+        "harness_revision": harness_revision.strip() if isinstance(harness_revision, str) and harness_revision.strip() else None,
+        "task_id": task_id or generate_id("TSK"),
+        "timestamp": (completed_at or now).strip(),
+        "started_at": started_at.strip() if isinstance(started_at, str) and started_at.strip() else None,
+        "completed_at": completed_at.strip() if isinstance(completed_at, str) and completed_at.strip() else (
+            now if outcome != "unknown" else None
+        ),
+        "project_id": project_id.strip(),
+        "summary": summary.strip(),
+        "task_category": task_category.strip() or "unknown",
+        "task_complexity": task_complexity.strip() or "unknown",
+        "coding_agent": coding_agent.strip() or "unknown",
+        "model": model.strip(),
+        "reasoning_effort": reasoning_effort.strip(),
+        "outcome": outcome.strip() or "unknown",
+        "first_pass_success": first_pass_success,
+        "human_corrections": human_corrections,
+        "related_incidents": _clean_str_list(related_incidents),
+        "verification_evidence": _clean_str_list(verification_evidence),
+        "sampling_mode": sampling_mode.strip() or "unknown",
+        "redactions_applied": [],
+    }
+    if resource_evidence is not None:
+        record["resource_evidence"] = resource_evidence
+    validate_task(record)
+    return record
+
+
+def validate_task(record: Dict[str, Any]) -> None:
+    """Validate lightweight task outcome records without fabricating missing information."""
+    if not isinstance(record, dict):
+        raise ValidationError("Task record must be a JSON object.")
+
+    for req in ("schema_version", "task_id", "timestamp", "project_id", "summary"):
+        val = record.get(req)
+        if not isinstance(val, str) or not val.strip():
+            raise ValidationError(f"Missing or empty required field: '{req}'.")
+
+    if not TASK_ID_RE.match(record["task_id"]):
+        raise ValidationError(f"Invalid task_id format: '{record['task_id']}'.")
+
+    if record.get("task_category", "unknown") not in TASK_CATEGORIES:
+        raise ValidationError(
+            f"Invalid task_category '{record.get('task_category')}'. Allowed: {', '.join(TASK_CATEGORIES)}"
+        )
+    if record.get("task_complexity", "unknown") not in TASK_COMPLEXITIES:
+        raise ValidationError(
+            f"Invalid task_complexity '{record.get('task_complexity')}'. Allowed: {', '.join(TASK_COMPLEXITIES)}"
+        )
+    outcome = record.get("outcome", "unknown")
+    if outcome not in TASK_OUTCOMES:
+        raise ValidationError(
+            f"Invalid outcome '{outcome}'. Allowed: {', '.join(TASK_OUTCOMES)}"
+        )
+    if record.get("sampling_mode", "unknown") not in TASK_SAMPLING_MODES:
+        raise ValidationError(
+            f"Invalid sampling_mode '{record.get('sampling_mode')}'. Allowed: {', '.join(TASK_SAMPLING_MODES)}"
+        )
+
+    fp = record.get("first_pass_success")
+    if fp is not None and not isinstance(fp, bool):
+        raise ValidationError("'first_pass_success' must be boolean or null.")
+    if fp is True and outcome in ("completed_with_rework", "failed", "abandoned", "interrupted_by_resource_limit"):
+        raise ValidationError(
+            f"Epistemic guard: task with outcome='{outcome}' cannot have first_pass_success=true."
+        )
+
+    hc = record.get("human_corrections")
+    if hc is not None and (not isinstance(hc, int) or isinstance(hc, bool) or hc < 0):
+        raise ValidationError("'human_corrections' must be a non-negative integer or null.")
+
+    if record.get("resource_evidence") is not None:
+        validate_resource_evidence(record["resource_evidence"], require_value_assessment=False)
+
+
+def new_observer_feedback(
+    *,
+    project_id: str,
+    feedback_type: str,
+    summary: str,
+    coding_agent: str = "unknown",
+    observe_mode: str = "unknown",
+    related_incident_id: Optional[str] = None,
+    related_task_id: Optional[str] = None,
+    caught_count: Optional[int] = None,
+    missed_count: Optional[int] = None,
+    noisy_count: Optional[int] = None,
+    hil_version: Optional[str] = None,
+    feedback_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Construct an independent observer quality signal (missed incident, false positive, or spot check)."""
+    now = utc_now_iso()
+    if feedback_type == "missed_incident" and missed_count is None:
+        missed_count = 1
+    if feedback_type == "false_positive" and noisy_count is None:
+        noisy_count = 1
+    record: Dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "hil_version": (hil_version or __version__).strip(),
+        "feedback_id": feedback_id or generate_id("OBS"),
+        "timestamp": now,
+        "project_id": project_id.strip(),
+        "feedback_type": feedback_type.strip(),
+        "coding_agent": coding_agent.strip() or "unknown",
+        "observe_mode": observe_mode.strip() or "unknown",
+        "summary": summary.strip(),
+        "related_incident_id": related_incident_id.strip() if isinstance(related_incident_id, str) and related_incident_id.strip() else None,
+        "related_task_id": related_task_id.strip() if isinstance(related_task_id, str) and related_task_id.strip() else None,
+        "caught_count": caught_count,
+        "missed_count": missed_count,
+        "noisy_count": noisy_count,
+        "redactions_applied": [],
+    }
+    validate_observer_feedback(record)
+    return record
+
+
+def validate_observer_feedback(record: Dict[str, Any]) -> None:
+    """Validate observer feedback records used to detect selection bias and observer degradation."""
+    if not isinstance(record, dict):
+        raise ValidationError("Observer feedback record must be a JSON object.")
+
+    for req in ("schema_version", "feedback_id", "timestamp", "project_id", "summary"):
+        val = record.get(req)
+        if not isinstance(val, str) or not val.strip():
+            raise ValidationError(f"Missing or empty required field: '{req}'.")
+
+    if not FEEDBACK_ID_RE.match(record["feedback_id"]):
+        raise ValidationError(f"Invalid feedback_id format: '{record['feedback_id']}'.")
+
+    ftype = record.get("feedback_type")
+    if ftype not in OBSERVER_FEEDBACK_TYPES:
+        raise ValidationError(
+            f"Invalid feedback_type '{ftype}'. Allowed: {', '.join(OBSERVER_FEEDBACK_TYPES)}"
+        )
+
+    for fld in ("caught_count", "missed_count", "noisy_count"):
+        val = record.get(fld)
+        if val is not None and (not isinstance(val, int) or isinstance(val, bool) or val < 0):
+            raise ValidationError(f"'{fld}' must be a non-negative integer or null.")
+
+    if ftype == "session_spot_check":
+        if all(record.get(fld) is None for fld in ("caught_count", "missed_count", "noisy_count")):
+            raise ValidationError(
+                "session_spot_check requires at least one of caught_count, missed_count, or noisy_count."
+            )

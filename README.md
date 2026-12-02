@@ -12,7 +12,7 @@
 [![Python](https://img.shields.io/badge/python-3.9%2B%20stdlib-2563eb?style=flat-square)](#)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-16a34a?style=flat-square)](#)
 [![Startup Overhead](https://img.shields.io/badge/startup%20L1-392%20B%20(~98%20tok)-0f766e?style=flat-square)](#measured-context-overhead)
-[![Tests](https://img.shields.io/badge/tests-54%2F54%20passing-16a34a?style=flat-square)](#verification)
+[![Tests](https://img.shields.io/badge/tests-62%2F62%20passing-16a34a?style=flat-square)](#verification)
 [![Agents](https://img.shields.io/badge/works%20with-Claude%20Code%20%7C%20Codex%20%7C%20Gemini-7c3aed?style=flat-square)](#installation)
 
 [Installation](#installation) · [Modes](#project-scoped-modes) · [How It Works](#how-it-works) · [Evaluate Effectiveness](#evaluating-effectiveness) · [Taxonomy](#concern--failure-mode-taxonomy) · [Guardrails](#deterministic-guardrails) · [Docs](#documentation)
@@ -172,28 +172,32 @@ When an audit finds a recurring pattern (≥ 2 incidents) or a high/critical sys
 Run on demand in any repository (read-only; never creates `.harness-loop/` on empty repos):
 
 ```bash
-hil metrics          # Markdown scorecard
-hil metrics --json   # Machine-readable report
+hil metrics                      # Markdown scorecard (supports --days 7|30|90, --since, --until)
+hil metrics --json               # Machine-readable report
+hil task log --summary "..." --outcome completed_cleanly --first-pass true
+hil feedback add --type session_spot_check --caught 4 --missed 1 --summary "Weekly check"
+hil impact --days 30 --sanitize --format markdown   # Period/multi-repo impact report (md|json|csv)
+hil case-study <IMP-ID> --sanitize                  # 13-part engineering case study (effective or rolled back)
 ```
 
-| Question | Metric Computed by `hil metrics` | What Good vs. Bad Looks Like |
+| Question | Metric Computed by `hil metrics` / `hil impact` | What Good vs. Bad Looks Like |
 | :--- | :--- | :--- |
-| **Are recurring failures actually dropping?** | **Post-intervention recurrence** (`post_fix_recurrence_count`), **Git exposure** (`unexposed` vs. commits since fix), & monthly trend | `0` recurrences *after real commits* (`exposed`), not merely `unexposed` (0 commits). |
-| **Mechanical vs. soft rules holding up?** | **`enforcement_kind`** (`mechanical` vs. `soft`), **`observed_effective` rate**, & **`rollback` rate** | If a `soft` prose rule recurs, `hil metrics` flags an escalation hint to upgrade to a linter / structural test. |
-| **Is `observe` creating noise?** | **Noise rate** (`dismissed / total_incidents`) & **duplicate rate** | >20–30% dismissed means `observe` is firing too aggressively on noise. |
-| **Does auto-observe actually trigger?** | **Auto vs. manual capture share** (`invocation_source: auto` vs. `manual`) | Near `0%` auto means auto-activation is missing signals — consider switching to `manual` or reviewing skill triggers. |
-| **Is `audit` resisting bloat?** | **Proposal approval rate** & **no-harness-change share** (`triaged_no_harness_change`) | Very low approval rate means proposals are too heavy; healthy loops routinely conclude *"fix defect only"*. |
+| **Are recurring failures actually dropping?** | **Post-intervention recurrence** (`post_fix_recurrence_count`), **Git exposure** (`unexposed` vs. commits since fix), **post-validation regression**, & **incidents per logged task** | `0` recurrences *after real commits* (`exposed`) and declining incidents/task — not merely `unexposed` (0 commits) or lower task volume. |
+| **Are engineering outcomes improving?** | **Task success rate** (keeping `abandoned` & `failed` in the denominator), **first-pass success rate**, & **human corrections/task** (`hil task log`) | Reported with explicit missingness, Git commit coverage sanity check, and confounder checks (model/agent/category shifts). |
+| **Mechanical vs. soft rules holding up?** | **`enforcement_kind`** (`mechanical` vs. `soft`), **verdicts** (`effective`, `ineffective`, `adapted`, `removed`, `rolled_back`), & **cost trade-off warnings** | Soft rules that recur trigger an escalation hint; improvements with increased overhead and poor effectiveness are flagged for removal. |
+| **Is `observe` creating noise or missing signals?** | **Noise rate** (`dismissed`), **duplicate rate**, **auto vs. manual share**, **independent spot-check recall** (`hil feedback add`), & **`observe_mode_history`** | Rising missed incidents or `observe_mode` downgrades warn against mistaking observer degradation for harness improvement. |
+| **Is `audit` resisting bloat?** | **Proposal approval rate** & **no-harness-change share** (`triaged_no_harness_change`) | Approval is tracked separately from real-world effectiveness; healthy loops routinely conclude *"fix defect only"*. |
 
 > **Tip for repo-wide coding conventions** (e.g., *"no unwanted comments"*, *"inherit BaseService"*): tag each distinct rule with a specific `--failure-mode custom:<slug>` (such as `custom:no_extra_comments` and `custom:service_class_pattern`). `hil metrics` automatically matches recurrences by the specific `custom:<slug>` so separate conventions never pollute each other's counts.
 
-*(When sample size is small — `<5` active incidents or `<2` implemented improvements — `hil metrics` prints an explicit sample-size warning instead of overclaiming trends.)*
+*(When sample size is small, coverage is incomplete, or models/task categories shifted between periods, `hil metrics` and `hil impact` print explicit warnings and block unsupported causal claims.)*
 
-### 2. What Automated Metrics Cannot See (2-Week Live Check)
+### 2. What Automated Metrics Cannot See (Lightweight Human Checks)
 
-Automated metrics can only count what was recorded. Pair `hil metrics` with two lightweight human checks:
+Automated metrics can only count what was recorded. Pair `hil metrics` / `hil impact` with two lightweight human checks:
 
-1. **Catch false negatives (missed failures):** During a 2-week trial, keep a 10-second end-of-day tally: **`caught / missed / noisy`**. If `missed` is high, auto-activation isn't pulling its weight; if `noisy` is high, tighten capture criteria or switch that repo to `/harness-improvement-loop:observe manual`.
-2. **Separate real harness gains from confounders:** Fewer bugs could come from quieter weeks or newer models rather than your harness change. For major changes (e.g., a new verification script or `HANDOFF.md` protocol), replay **3–5 real historical `INC-*` tasks** before vs. after and compare pass rate, rework loops, and token cost.
+1. **Catch false negatives (missed failures):** Record missed detections or a 10-second weekly spot check via `hil feedback add --type session_spot_check --caught <n> --missed <n> --noisy <n> --summary "..."`. `hil metrics` surfaces recall drops and warns when declining incident counts may reflect observer degradation.
+2. **Separate real harness gains from confounders:** Fewer bugs could come from quieter weeks, task mix, or newer models rather than your harness change. Check `hil impact --compare-before-after <IMP-ID>` for confounder warnings, and for major harness edits replay **3–5 real historical `INC-*` tasks** before vs. after.
 
 ---
 
@@ -278,7 +282,7 @@ Instead of relying solely on prompt compliance, `bin/hil` enforces key invariant
 /usr/bin/python3 -m unittest discover -s tests -v
 ```
 
-- **54 / 54 tests pass** on macOS built-in Python `3.9.6` and Homebrew Python `3.14.6`:
+- **62 / 62 tests pass** on macOS built-in Python `3.9.6`:
   - [`tests/test_harness_loop.py`](tests/test_harness_loop.py) — 14 core incident, deduplication, epistemic, approval, redaction, and CLI end-to-end tests.
   - [`tests/test_claude_plugin.py`](tests/test_claude_plugin.py) — 8 native plugin packaging, real `claude 2.1.89` lifecycle (`validate`, `marketplace add`, `install`, `disable`, `enable`, `update`, `uninstall`), worktree resolution, lazy init, and coexistence tests.
   - [`tests/test_inventory.py`](tests/test_inventory.py) — 8 Initial Harness Inventory baseline, stable-ID refresh, secret safety, and audit-linking tests.
@@ -286,6 +290,7 @@ Instead of relying solely on prompt compliance, `bin/hil` enforces key invariant
   - [`tests/test_taxonomy_and_degradation.py`](tests/test_taxonomy_and_degradation.py) — 9 multi-label concern/failure-mode, `unclassified`/`custom:*`, 8 degradation signals, anti-model-blame, legacy v1.0 compatibility, and progressive lookup tests.
   - [`tests/test_observe_mode.py`](tests/test_observe_mode.py) — 5 project-scoped observe mode (`on`/`auto`, `manual`, `off`), default-ON lazy init, worktree sharing, deterministic blocking, and `SessionStart` hook banner tests.
   - [`tests/test_metrics.py`](tests/test_metrics.py) — 5 read-only effectiveness metrics, `invocation_source` persistence, `custom:<slug>` convention isolation, Git exposure (`unexposed` vs. `exposed`), mechanical-vs-soft escalation hints, and zero-overhead tests.
+  - [`tests/test_evaluation_integrity_and_impact.py`](tests/test_evaluation_integrity_and_impact.py) — 8 synthetic-fixture validation suites covering denominator rates, recall gain vs. observer degradation, abandoned-task denominators, missing data, intervention verdicts & cost trade-offs, confounder detection, historical period reconstruction, worktree-deduplicated multi-repo impact reports, case studies, and sanitized MD/JSON/CSV exports.
 - *Honest boundary:* Live LLM auto-activation and real multi-plugin side-by-side behavior remain **unverified until live session trials** (see [docs/live-trial-protocol.md](docs/live-trial-protocol.md)).
 
 ---
