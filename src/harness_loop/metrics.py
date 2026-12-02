@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections import Counter
-from typing import Any, Dict, List, Optional, Set
+from pathlib import Path
+import subprocess
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .audit import evaluate_proposal_proportion
 from .store import ProjectStore
@@ -12,6 +14,48 @@ from .taxonomy import EPISTEMIC_PLACEHOLDERS
 _IMPLEMENTED_OR_BEYOND = frozenset(
     {"implemented", "regression_verified", "observed_effective", "rolled_back"}
 )
+
+MECHANICAL_INTERVENTION_TYPES = frozenset(
+    {
+        "regression_test",
+        "executable_architecture_constraint",
+        "project_cli_tool",
+        "approval_or_permission_boundary",
+        "targeted_verification_workflow",
+        "independent_verification_gate",
+        "dev_environment_setup",
+    }
+)
+
+SOFT_INTERVENTION_TYPES = frozenset(
+    {
+        "clarify_requirements",
+        "improve_documentation",
+        "improve_error_messages",
+        "improve_existing_skill",
+        "remove_conflicting_instructions",
+        "improve_context_discovery",
+        "reusable_workflow",
+        "remove_harness_complexity",
+        "context_or_skill_pruning",
+        "retry_or_stopping_guardrail",
+        "checkpoint_or_handoff_workflow",
+        "context_refresh_workflow",
+        "fresh_session_protocol",
+        "strategy_change_guardrail",
+        "model_escalation_guidance",
+        "model_or_effort_guidance",
+    }
+)
+
+
+def classify_enforcement_kind(intervention_type: str) -> str:
+    """Distinguish machine-enforced mechanical checks from soft prose/workflow rules."""
+    if intervention_type in MECHANICAL_INTERVENTION_TYPES:
+        return "mechanical"
+    if intervention_type in SOFT_INTERVENTION_TYPES:
+        return "soft"
+    return "other"
 
 
 def _safe_rate(numerator: int, denominator: int) -> Optional[float]:
@@ -52,6 +96,115 @@ def _incident_signals(inc: Dict[str, Any]) -> Dict[str, Set[str]]:
     gap = str(inc.get("analysis", {}).get("suspected_harness_gap", "")).strip()
     gaps = {gap} if gap and gap not in ("none", "unknown", "unclassified") else set()
     return {"failure_modes": failure_modes, "concerns": concerns, "gaps": gaps}
+
+
+def _select_recurrence_match_targets(
+    imp: Dict[str, Any],
+    motivating_incidents: List[Dict[str, Any]],
+) -> Tuple[str, Set[str], Set[str]]:
+    """Choose the most specific tracking signals to prevent cross-convention false recurrences.
+
+    Precedence:
+    1. Specific `custom:<slug>` failure modes (on improvement or motivating incidents) so distinct
+       conventions (e.g. custom:no_extra_comments vs custom:class_structure_pattern) never collide
+       even if both also carry generic `instruction_drift`.
+    2. Explicit non-placeholder `taxonomy.failure_modes` declared on the improvement itself.
+    3. Fallback to motivating incidents' failure modes and suspected_harness_gap.
+    """
+    imp_tax = imp.get("taxonomy") if isinstance(imp.get("taxonomy"), dict) else {}
+    imp_fms = {
+        m for m in imp_tax.get("failure_modes", []) if m and m not in EPISTEMIC_PLACEHOLDERS
+    }
+    imp_custom = {m for m in imp_fms if m.startswith("custom:")}
+
+    inc_fms: Set[str] = set()
+    inc_gaps: Set[str] = set()
+    for inc in motivating_incidents:
+        sigs = _incident_signals(inc)
+        inc_fms.update(sigs["failure_modes"])
+        inc_gaps.update(sigs["gaps"])
+    inc_custom = {m for m in inc_fms if m.startswith("custom:")}
+
+    if imp_custom:
+        return "specific_custom_failure_mode", imp_custom, set()
+    if inc_custom:
+        return "specific_custom_failure_mode", inc_custom, set()
+    if imp_fms:
+        return "explicit_target_failure_mode", imp_fms, set()
+    return "motivating_incident_signals", inc_fms, inc_gaps
+
+
+def _run_git_count(project_root: Path, args: List[str]) -> Optional[int]:
+    try:
+        res = subprocess.run(
+            ["git", *args],
+            cwd=str(project_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if res.returncode != 0:
+        return None
+    raw = res.stdout.strip()
+    if not raw.isdigit():
+        return None
+    return int(raw)
+
+
+def _compute_git_exposure(
+    project_root: Path,
+    since_iso: str,
+    affected_components: List[str],
+) -> Dict[str, Any]:
+    """Read-only git exposure check distinguishing 'unexposed' from 'actually exercised'."""
+    if not since_iso or not (project_root / ".git").exists():
+        return {
+            "git_available": False,
+            "repo_commits_since_fix": None,
+            "component_commits_since_fix": None,
+            "tracked_components": list(affected_components),
+            "exposure_status": "unknown_non_git",
+        }
+
+    repo_commits = _run_git_count(
+        project_root, ["rev-list", "--count", f"--since={since_iso}", "HEAD"]
+    )
+    if repo_commits is None:
+        return {
+            "git_available": False,
+            "repo_commits_since_fix": None,
+            "component_commits_since_fix": None,
+            "tracked_components": list(affected_components),
+            "exposure_status": "unknown_non_git",
+        }
+
+    # Filter component strings that look like clean relative paths (no flags/spaces)
+    clean_paths = [
+        c for c in affected_components if c and not c.startswith("-") and " " not in c
+    ]
+    comp_commits: Optional[int] = None
+    if clean_paths:
+        comp_commits = _run_git_count(
+            project_root,
+            ["rev-list", "--count", f"--since={since_iso}", "HEAD", "--", *clean_paths],
+        )
+
+    if repo_commits == 0:
+        status = "unexposed"
+    elif clean_paths and comp_commits == 0:
+        status = "repo_wide_exposed_component_unexposed"
+    else:
+        status = "exposed"
+
+    return {
+        "git_available": True,
+        "repo_commits_since_fix": repo_commits,
+        "component_commits_since_fix": comp_commits,
+        "tracked_components": clean_paths,
+        "exposure_status": status,
+    }
 
 
 def build_metrics_report(store: ProjectStore) -> Dict[str, Any]:
@@ -147,33 +300,36 @@ def build_metrics_report(store: ProjectStore) -> Dict[str, Any]:
         if evaluate_proposal_proportion(imp, incidents)
     ]
 
-    # Post-intervention recurrence tracking
+    # Post-intervention recurrence, enforcement strength & git exposure tracking
     post_intervention_recurrence: List[Dict[str, Any]] = []
+    enforcement_counts: Counter = Counter()
+
     for imp in implemented_or_beyond:
         if imp.get("status") == "rolled_back":
             continue
         cutoff = _improvement_cutoff_timestamp(imp)
-        motivating_ids = set(imp.get("motivating_incidents", []))
+        motivating_ids = list(imp.get("motivating_incidents", []))
+        motivating_id_set = set(motivating_ids)
+        motivating_records = [
+            incidents_by_id[mid] for mid in motivating_ids if mid in incidents_by_id
+        ]
 
-        target_fms: Set[str] = set()
-        target_gaps: Set[str] = set()
-        imp_tax = imp.get("taxonomy") if isinstance(imp.get("taxonomy"), dict) else {}
-        for fm in imp_tax.get("failure_modes", []):
-            if fm and fm not in EPISTEMIC_PLACEHOLDERS:
-                target_fms.add(fm)
+        strategy, target_fms, target_gaps = _select_recurrence_match_targets(
+            imp, motivating_records
+        )
 
-        for inc_id in motivating_ids:
-            src_inc = incidents_by_id.get(inc_id)
-            if src_inc:
-                sigs = _incident_signals(src_inc)
-                target_fms.update(sigs["failure_modes"])
-                target_gaps.update(sigs["gaps"])
+        # Collect affected components from motivating incidents for localized exposure check
+        affected_comps: List[str] = []
+        for mrec in motivating_records:
+            for comp in mrec.get("facts", {}).get("affected_components", []):
+                if comp and comp not in affected_comps:
+                    affected_comps.append(comp)
 
         post_matches: List[str] = []
         if cutoff and (target_fms or target_gaps):
             for inc in active:
                 iid = inc["incident_id"]
-                if iid in motivating_ids:
+                if iid in motivating_id_set:
                     continue
                 inc_ts = str(inc.get("timestamp", ""))
                 if not inc_ts or inc_ts <= cutoff:
@@ -184,17 +340,34 @@ def build_metrics_report(store: ProjectStore) -> Dict[str, Any]:
                 ):
                     post_matches.append(iid)
 
+        int_type = str(imp.get("intervention_type", "other"))
+        enforcement_kind = classify_enforcement_kind(int_type)
+        enforcement_counts[enforcement_kind] += 1
+
+        exposure = _compute_git_exposure(store.project_root, cutoff, affected_comps)
+
+        escalation_hint: Optional[str] = None
+        if enforcement_kind == "soft" and post_matches:
+            escalation_hint = (
+                "Soft rule recurred after implementation; consider upgrading to a mechanical check "
+                "(linter, structural test, or project CLI gate) instead of adding more prose rules."
+            )
+
         post_intervention_recurrence.append(
             {
                 "improvement_id": imp["improvement_id"],
                 "status": imp["status"],
-                "intervention_type": imp.get("intervention_type"),
+                "intervention_type": int_type,
+                "enforcement_kind": enforcement_kind,
                 "implemented_at": cutoff or None,
-                "baseline_incident_count": len(motivating_ids),
+                "baseline_incident_count": len(motivating_id_set),
+                "matching_strategy": strategy,
                 "tracked_failure_modes": sorted(target_fms),
                 "tracked_gaps": sorted(target_gaps),
                 "post_fix_recurrence_count": len(post_matches),
                 "post_fix_incident_ids": post_matches,
+                "exposure": exposure,
+                "escalation_hint": escalation_hint,
             }
         )
 
@@ -244,6 +417,11 @@ def build_metrics_report(store: ProjectStore) -> Dict[str, Any]:
                 "regression_verified": len(regression_verified),
                 "observed_effective": len(observed_effective),
                 "rolled_back": len(rolled_back),
+                "enforcement_mix_active": {
+                    "mechanical": enforcement_counts["mechanical"],
+                    "soft": enforcement_counts["soft"],
+                    "other": enforcement_counts["other"],
+                },
                 "observed_effective_rate": _safe_rate(
                     len(observed_effective), len(implemented_or_beyond)
                 ),
@@ -270,15 +448,32 @@ def build_metrics_report(store: ProjectStore) -> Dict[str, Any]:
             "blind_spots": [
                 "False negatives (missed failures): automated metrics cannot count failures that were never captured. Track a lightweight daily tally (caught / missed / noisy) during live trials.",
                 "External confounders: fewer incidents can reflect task mix, developer familiarity, or upstream model changes. Validate major harness edits by replaying 3-5 real past incidents before vs. after.",
+                "Convention specificity: tag distinct recurring conventions with `custom:<slug>` failure modes (e.g. `custom:no_extra_comments`) so separate rules do not cross-contaminate recurrence counts.",
             ],
         },
     }
+
+
+def _format_exposure_summary(exp: Dict[str, Any]) -> str:
+    st = exp.get("exposure_status", "unknown_non_git")
+    rc = exp.get("repo_commits_since_fix")
+    cc = exp.get("component_commits_since_fix")
+    if st == "unexposed":
+        return "exposure=`unexposed` (0 commits since fix — not yet exercised)"
+    if st == "repo_wide_exposed_component_unexposed":
+        return f"exposure=`repo_wide_only` ({rc} repo commit(s), 0 touching old component)"
+    if st == "exposed":
+        if cc is not None:
+            return f"exposure=`exposed` ({rc} repo commit(s), {cc} touching affected component(s))"
+        return f"exposure=`exposed` ({rc} repo commit(s) since fix)"
+    return "exposure=`unknown` (non-git workspace)"
 
 
 def format_metrics_markdown(report: Dict[str, Any]) -> str:
     repo_eff = report["repo_harness_effectiveness"]
     inc_c = repo_eff["incident_counts"]
     imp_o = repo_eff["improvement_outcomes"]
+    enf_m = imp_o["enforcement_mix_active"]
     hil_eff = report["hil_self_effectiveness"]
     inv_b = hil_eff["invocation_source_breakdown"]
     suff = report["evidence_sufficiency"]
@@ -294,7 +489,7 @@ def format_metrics_markdown(report: Dict[str, Any]) -> str:
         f"unclassified={inc_c['unclassified_active']}",
         f"- **Improvements:** proposed={imp_o['proposed']}, implemented={imp_o['implemented_or_beyond']}, "
         f"regression_verified={imp_o['regression_verified']}, observed_effective={imp_o['observed_effective']}, "
-        f"rolled_back={imp_o['rolled_back']}",
+        f"rolled_back={imp_o['rolled_back']} (active mix: mechanical={enf_m['mechanical']}, soft={enf_m['soft']})",
         f"- **Observed effective rate:** {_fmt_pct(imp_o['observed_effective_rate'], imp_o['observed_effective'], imp_o['implemented_or_beyond'])}",
         f"- **Rollback rate:** {_fmt_pct(imp_o['rollback_rate'], imp_o['rolled_back'], imp_o['implemented_or_beyond'])}",
     ]
@@ -311,7 +506,7 @@ def format_metrics_markdown(report: Dict[str, Any]) -> str:
         )
         lines.append(f"- **Top failure modes:** {top_fm}")
 
-    lines.extend(["", "### Post-Intervention Recurrence"])
+    lines.extend(["", "### Post-Intervention Recurrence & Exposure"])
     recur = repo_eff["post_intervention_recurrence"]
     if recur:
         for row in recur:
@@ -321,10 +516,13 @@ def format_metrics_markdown(report: Dict[str, Any]) -> str:
                 if row["post_fix_incident_ids"]
                 else ""
             )
+            exp_txt = _format_exposure_summary(row["exposure"])
             lines.append(
-                f"- `{row['improvement_id']}` [{row['status']} / {row['intervention_type']}] "
-                f"signals=[{sigs}] -> post-fix recurrences: **{row['post_fix_recurrence_count']}**{rec_ids}"
+                f"- `{row['improvement_id']}` [{row['status']} | enforcement=`{row['enforcement_kind']}` / `{row['intervention_type']}`] "
+                f"signals=[{sigs}] | {exp_txt} -> post-fix recurrences: **{row['post_fix_recurrence_count']}**{rec_ids}"
             )
+            if row.get("escalation_hint"):
+                lines.append(f"  - *Hint:* {row['escalation_hint']}")
     else:
         lines.append("- No implemented improvements to evaluate yet.")
 

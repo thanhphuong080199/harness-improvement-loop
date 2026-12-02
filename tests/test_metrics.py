@@ -340,6 +340,222 @@ class TestEffectivenessMetrics(unittest.TestCase):
         ov = measure_overhead(REPO_ROOT, skills_root=canonical_skills_root())
         self.assertEqual(ov["plugin_skills_progressive_disclosure"]["auto_eligible_level1_bytes"], 392)
 
+    # 4. Specific `custom:<slug>` failure modes prevent cross-convention false recurrences
+    def test_04_specific_custom_failure_modes_prevent_cross_convention_contamination(self) -> None:
+        inc_comments = new_incident(
+            project_id="orders-api",
+            coding_agent="claude-code",
+            trigger="human_correction",
+            category="convention_violation",
+            user_reported_symptom="Agent added unnecessary explanatory comments",
+            expected_behavior="No explanatory comments in code",
+            actual_behavior="Added 12 inline comments",
+            concerns=["instruction_governance", "architecture_and_codebase_integrity"],
+            failure_modes=["instruction_drift", "custom:no_extra_comments"],
+        )
+        inc_comments["timestamp"] = "2026-10-01T10:00:00Z"
+        inc_comments, _ = self.store.save_incident(inc_comments)
+
+        inc_class = new_incident(
+            project_id="orders-api",
+            coding_agent="claude-code",
+            trigger="human_correction",
+            category="convention_violation",
+            user_reported_symptom="Agent built service class without required BaseService pattern",
+            expected_behavior="Inherit BaseService with explicit deps",
+            actual_behavior="Plain class with global singleton",
+            concerns=["instruction_governance", "architecture_and_codebase_integrity"],
+            failure_modes=["instruction_drift", "custom:service_class_pattern"],
+        )
+        inc_class["timestamp"] = "2026-10-02T10:00:00Z"
+        inc_class, _ = self.store.save_incident(inc_class, force_new=True)
+
+        imp_comments = self.store.save_improvement(
+            new_improvement(
+                project_id="orders-api",
+                motivating_incidents=[inc_comments["incident_id"]],
+                outcome_type="add_new_capability",
+                intervention_type="executable_architecture_constraint",
+                original_problem="Unwanted inline comments added repeatedly",
+                baseline_evidence=[inc_comments["incident_id"]],
+                simpler_alternatives=["Add prose line in CLAUDE.md"],
+                intervention="Add AST lint check rejecting non-TODO inline comments in diff",
+                expected_outcome="Block unwanted comments automatically",
+                verification_procedure="Run linter on sample file with inline comment",
+                rollback_criteria="Disable if false positives exceed 2/week",
+                target_failure_modes=["instruction_drift", "custom:no_extra_comments"],
+            )
+        )
+        imp_class = self.store.save_improvement(
+            new_improvement(
+                project_id="orders-api",
+                motivating_incidents=[inc_class["incident_id"]],
+                outcome_type="improve_existing_capability",
+                intervention_type="improve_documentation",
+                original_problem="Service classes ignore BaseService pattern",
+                baseline_evidence=[inc_class["incident_id"]],
+                simpler_alternatives=["Correct manually in review"],
+                intervention="Add BaseService example in .claude/rules/services.md",
+                expected_outcome="New service classes follow BaseService pattern",
+                verification_procedure="Create sample service class in fresh session",
+                rollback_criteria="Upgrade to structural test if pattern recurs",
+                target_failure_modes=["instruction_drift", "custom:service_class_pattern"],
+            )
+        )
+
+        for imp_rec in (imp_comments, imp_class):
+            def _impl(rec):
+                rec["human_decision"] = {"decision": "approved", "decided_at": "2026-10-03T10:00:00Z", "rationale": "ok"}
+                rec["implemented_at"] = "2026-10-04T10:00:00Z"
+                rec["status"] = "implemented"
+
+            self.store.update_improvement(imp_rec["improvement_id"], _impl)
+
+        # Post-fix incident hits ONLY service_class_pattern (plus generic instruction_drift)
+        inc_class_again = new_incident(
+            project_id="orders-api",
+            coding_agent="claude-code",
+            trigger="human_correction",
+            category="convention_violation",
+            user_reported_symptom="New billing service skipped BaseService again",
+            expected_behavior="Inherit BaseService",
+            actual_behavior="Standalone class",
+            concerns=["instruction_governance"],
+            failure_modes=["instruction_drift", "custom:service_class_pattern"],
+        )
+        inc_class_again["timestamp"] = "2026-10-15T10:00:00Z"
+        inc_class_again, _ = self.store.save_incident(inc_class_again, force_new=True)
+
+        report = build_metrics_report(self.store)
+        by_imp = {
+            r["improvement_id"]: r
+            for r in report["repo_harness_effectiveness"]["post_intervention_recurrence"]
+        }
+
+        # Comment linter (mechanical) MUST have 0 recurrences (no cross-contamination from class pattern!)
+        c_row = by_imp[imp_comments["improvement_id"]]
+        self.assertEqual(c_row["matching_strategy"], "specific_custom_failure_mode")
+        self.assertEqual(c_row["tracked_failure_modes"], ["custom:no_extra_comments"])
+        self.assertEqual(c_row["enforcement_kind"], "mechanical")
+        self.assertEqual(c_row["post_fix_recurrence_count"], 0)
+        self.assertIsNone(c_row["escalation_hint"])
+
+        # Soft class doc rule recurred -> count=1 AND triggers mechanical escalation hint!
+        s_row = by_imp[imp_class["improvement_id"]]
+        self.assertEqual(s_row["matching_strategy"], "specific_custom_failure_mode")
+        self.assertEqual(s_row["tracked_failure_modes"], ["custom:service_class_pattern"])
+        self.assertEqual(s_row["enforcement_kind"], "soft")
+        self.assertEqual(s_row["post_fix_recurrence_count"], 1)
+        self.assertEqual(s_row["post_fix_incident_ids"], [inc_class_again["incident_id"]])
+        self.assertIn("upgrading to a mechanical check", s_row["escalation_hint"])
+
+        md = format_metrics_markdown(report)
+        self.assertIn("enforcement=`mechanical`", md)
+        self.assertIn("enforcement=`soft`", md)
+        self.assertIn("upgrading to a mechanical check", md)
+
+    # 5. Read-only Git exposure distinguishes unexposed vs repo-wide vs component-touched
+    def test_05_git_exposure_distinguishes_unexposed_vs_exposed_and_component_touches(self) -> None:
+        def _git(args, env=None):
+            return subprocess.run(
+                ["git", *args],
+                cwd=str(self.repo),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+
+        _git(["init"])
+        _git(["config", "user.email", "test@example.com"])
+        _git(["config", "user.name", "Test User"])
+        (self.repo / "src").mkdir()
+        (self.repo / "src" / "auth.py").write_text("def login(): return 200\n", encoding="utf-8")
+        (self.repo / "src" / "other.py").write_text("x = 1\n", encoding="utf-8")
+        _git(["add", "."])
+        import os
+
+        env_t0 = os.environ.copy()
+        env_t0["GIT_AUTHOR_DATE"] = "2026-10-01T10:00:00Z"
+        env_t0["GIT_COMMITTER_DATE"] = "2026-10-01T10:00:00Z"
+        _git(["commit", "-m", "initial"], env=env_t0)
+
+        inc = new_incident(
+            project_id="orders-api",
+            coding_agent="claude-code",
+            trigger="user_reported_runtime_bug",
+            category="verification_gap",
+            user_reported_symptom="Auth endpoint crashed on missing header",
+            expected_behavior="HTTP 200",
+            actual_behavior="HTTP 500",
+            affected_components=["src/auth.py"],
+            failure_modes=["verification_blind_spot"],
+        )
+        inc["timestamp"] = "2026-10-02T10:00:00Z"
+        inc, _ = self.store.save_incident(inc)
+
+        imp = self.store.save_improvement(
+            new_improvement(
+                project_id="orders-api",
+                motivating_incidents=[inc["incident_id"]],
+                outcome_type="add_new_capability",
+                intervention_type="regression_test",
+                original_problem="Missing auth middleware smoke test",
+                baseline_evidence=[inc["incident_id"]],
+                simpler_alternatives=["Manual curl"],
+                intervention="Add auth smoke test",
+                expected_outcome="Catch 500s",
+                verification_procedure="pytest tests/test_auth_smoke.py",
+                rollback_criteria="Remove if flaky",
+                target_failure_modes=["verification_blind_spot"],
+            )
+        )
+
+        def _impl(rec):
+            rec["human_decision"] = {"decision": "approved", "decided_at": "2026-10-05T09:00:00Z", "rationale": "ok"}
+            rec["implemented_at"] = "2026-10-05T10:00:00Z"
+            rec["status"] = "regression_verified"
+            rec["validation"]["regression_verified_at"] = "2026-10-05T11:00:00Z"
+            rec["validation"]["regression_evidence"] = ["pytest ok"]
+            rec["validation"]["actual_results"] = "Passed"
+
+        self.store.update_improvement(imp["improvement_id"], _impl)
+
+        # Stage A: 0 commits after 2026-10-05 -> strictly 'unexposed'
+        rep_a = build_metrics_report(self.store)
+        exp_a = rep_a["repo_harness_effectiveness"]["post_intervention_recurrence"][0]["exposure"]
+        self.assertTrue(exp_a["git_available"])
+        self.assertEqual(exp_a["repo_commits_since_fix"], 0)
+        self.assertEqual(exp_a["exposure_status"], "unexposed")
+
+        # Stage B: Commit touching ONLY src/other.py after fix -> repo_wide_exposed_component_unexposed
+        (self.repo / "src" / "other.py").write_text("x = 2\n", encoding="utf-8")
+        _git(["add", "src/other.py"])
+        env_t1 = os.environ.copy()
+        env_t1["GIT_AUTHOR_DATE"] = "2026-10-08T10:00:00Z"
+        env_t1["GIT_COMMITTER_DATE"] = "2026-10-08T10:00:00Z"
+        _git(["commit", "-m", "touch unrelated"], env=env_t1)
+
+        rep_b = build_metrics_report(self.store)
+        exp_b = rep_b["repo_harness_effectiveness"]["post_intervention_recurrence"][0]["exposure"]
+        self.assertEqual(exp_b["repo_commits_since_fix"], 1)
+        self.assertEqual(exp_b["component_commits_since_fix"], 0)
+        self.assertEqual(exp_b["exposure_status"], "repo_wide_exposed_component_unexposed")
+
+        # Stage C: Commit touching src/auth.py after fix -> fully 'exposed'
+        (self.repo / "src" / "auth.py").write_text("def login(): return 201\n", encoding="utf-8")
+        _git(["add", "src/auth.py"])
+        env_t2 = os.environ.copy()
+        env_t2["GIT_AUTHOR_DATE"] = "2026-10-12T10:00:00Z"
+        env_t2["GIT_COMMITTER_DATE"] = "2026-10-12T10:00:00Z"
+        _git(["commit", "-m", "touch auth"], env=env_t2)
+
+        rep_c = build_metrics_report(self.store)
+        exp_c = rep_c["repo_harness_effectiveness"]["post_intervention_recurrence"][0]["exposure"]
+        self.assertEqual(exp_c["repo_commits_since_fix"], 2)
+        self.assertEqual(exp_c["component_commits_since_fix"], 1)
+        self.assertEqual(exp_c["exposure_status"], "exposed")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
