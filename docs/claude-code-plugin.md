@@ -61,10 +61,9 @@ claude plugin install harness-improvement-loop@harness-improvement-loop-marketpl
 claude plugin list
 ```
 
-### 3. GitHub Marketplace Installation (After Pushing This Repo to GitHub)
-Replace `<owner>/<repo>` with your GitHub repository (e.g. `thanhphuong080199/harness-improvement-loop`):
+### 3. GitHub Marketplace Installation
 ```bash
-claude plugin marketplace add <owner>/<repo>
+claude plugin marketplace add thanhphuong080199/harness-improvement-loop
 claude plugin install harness-improvement-loop@harness-improvement-loop-marketplace --scope user
 ```
 
