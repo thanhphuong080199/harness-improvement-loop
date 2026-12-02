@@ -1,71 +1,267 @@
-# Harness Improvement Loop (MVP — v0.4.0)
+<div align="center">
 
-A lightweight, evidence-driven loop for continuously improving each repository's AI coding-agent development harness — including AI resource efficiency — based on real failures, human corrections, and observed engineering friction.
+<img src="assets/logo.svg" alt="Harness Improvement Loop" width="88" height="88" />
 
-- **Native Claude Code Plugin**: `.claude-plugin/plugin.json` + `.claude-plugin/marketplace.json` + read-only `hooks/hooks.json` (`SessionStart` status banner; zero per-tool hooks) exposing `/harness-improvement-loop:observe` (auto-eligible + manual + per-project `on|manual|off|status` toggle, default **ON** on install), `/harness-improvement-loop:audit` (manual-only), `/harness-improvement-loop:improve` (manual-only), and `/harness-improvement-loop:inventory` (manual-only baseline discovery).
-- **Reusable by Codex & Gemini**: The exact same `skills/{observe,audit,improve,inventory}` directories install project-locally into `.agents/skills/` via `hil install`.
-- **One zero-dependency CLI (`bin/hil`)**: Pure Python 3.9+ stdlib — no databases, no daemons, no MCP servers, no per-tool hooks, no extra LLM calls.
-- **Strict project storage & privacy**: One canonical `<project_root>/.harness-loop/` store shared across Claude Code, Codex, Gemini, nested directories, and linked Git worktrees; lazily initialized on first valid incident (or explicit `hil inventory init`); auto-excluded from Git via `.harness-loop/.gitignore` (`*`); refuses writes inside plugin caches.
+# Harness Improvement Loop
 
-## Quickstart
+**Stop fixing the same coding-agent failure twice — without bloating your prompts or letting agents self-modify blindly.**
 
-### Option A: Native Claude Code Plugin (Recommended for Claude Code)
+*A lightweight, evidence-driven loop that evolves each repository's AI development harness from real failures, human corrections, resource waste, and observable agent degradation.*
+
+[![Version](https://img.shields.io/badge/version-0.4.0-111827?style=flat-square)](.claude-plugin/plugin.json)
+[![Python](https://img.shields.io/badge/python-3.9%2B%20stdlib-2563eb?style=flat-square)](#)
+[![Dependencies](https://img.shields.io/badge/dependencies-0-16a34a?style=flat-square)](#)
+[![Startup Overhead](https://img.shields.io/badge/startup%20L1-392%20B%20(~98%20tok)-0f766e?style=flat-square)](#measured-context-overhead)
+[![Tests](https://img.shields.io/badge/tests-49%2F49%20passing-16a34a?style=flat-square)](#verification)
+[![Agents](https://img.shields.io/badge/works%20with-Claude%20Code%20%7C%20Codex%20%7C%20Gemini-7c3aed?style=flat-square)](#installation)
+
+[Installation](#installation) · [Modes](#project-scoped-modes) · [How It Works](#how-it-works) · [Taxonomy](#concern--failure-mode-taxonomy) · [Guardrails](#deterministic-guardrails) · [Docs](#documentation)
+
+</div>
+
+---
+
+## Why This Exists
+
+> **Agent = Model + Harness.**  
+> Most coding-agent failures are not solved by waiting for a smarter model — or by dumping 500 lines of prose rules into `CLAUDE.md`.
+
+When an agent breaks an implemented feature, repeats rejected fixes after compaction, passes unit tests while production fails, or burns quota on full E2E runs for a 5-line edit, teams usually fall into one of two traps:
+
+1. **Fix the symptom and forget it** — the same failure repeats next week.
+2. **Stack ad-hoc prompt rules after every mistake** — bloating always-loaded context until the agent ignores half of it.
+
+**Harness Improvement Loop (`hil`)** takes a disciplined middle path:
+- **Capture real failure signals quietly** (never TDD red tests or routine typos).
+- **Audit only when you ask**, against what your repository *already* has (`inventory.json`).
+- **Climb a smallest-intervention ladder** — prefer fixing the bug, pruning bloat, or adding a deterministic check over stacking new prompts.
+- **Require explicit human approval** before any harness change, then validate both regression detection and real-world impact.
+
+```text
+$ claude
+[harness-improvement-loop] observe: ON (auto) — project: billing-api (toggle: /harness-improvement-loop:observe off|manual|on)
+```
+
+---
+
+## Installation
+
+Zero runtime dependencies. Pure Python 3.9+ standard library — no databases, no background daemons, no MCP servers, no per-tool hooks.
+
+### Claude Code (Native Plugin — Recommended)
+
+**Option A — Install from GitHub Marketplace** *(run as two commands)*:
+
 ```bash
-# Session-only test in any repository (zero global config changes)
+claude plugin marketplace add thanhphuong080199/harness-improvement-loop
+claude plugin install harness-improvement-loop@harness-improvement-loop-marketplace --scope user
+```
+
+**Option B — Try for a single session** *(zero global config changes)*:
+
+```bash
+git clone https://github.com/thanhphuong080199/harness-improvement-loop.git
 cd /path/to/your-project
 claude --plugin-dir /path/to/harness-improvement-loop
-
-# Validate manifests offline
-claude plugin validate /path/to/harness-improvement-loop
 ```
-See [docs/claude-code-plugin.md](docs/claude-code-plugin.md) for all 7 exact commands (session-only, persistent user-scope install, GitHub marketplace, validate, update, disable, uninstall).
 
-### Option B: Project-Local Install for Codex / Gemini (or Non-Plugin Claude Code)
+> **Default on install:** `observe` starts **ON (`auto`)** for every project without creating `.harness-loop/` until needed. Opening a session immediately displays the active project's observe status via a lightweight read-only `SessionStart` hook.
+
+### OpenAI Codex & Gemini CLI (Project-Local Install)
+
+The exact same canonical `skills/` directory installs cleanly into `.agents/skills/` with dry-run preview and automatic rollback backups:
+
 ```bash
-# Preview (dry-run by default; zero changes)
-./bin/hil install --target /path/to/repo --providers codex
+# 1. Preview changes (dry-run by default — writes nothing)
+./bin/hil install --target /path/to/your-repo --providers codex,gemini
 
-# Apply with automatic backup for rollback
-./bin/hil install --target /path/to/repo --providers codex --apply
+# 2. Apply with automatic backup
+./bin/hil install --target /path/to/your-repo --providers codex,gemini --apply
 
-# Diagnostics & overhead measurement
-./bin/hil doctor --target /path/to/repo
-./bin/hil measure --target /path/to/repo
+# 3. Verify discovery & overhead
+./bin/hil doctor --target /path/to/your-repo
+./bin/hil measure --target /path/to/your-repo
 ```
 
-## Verified Overhead Measurements (Measured on This Repo)
+<details>
+<summary><strong>Optional: put <code>hil</code> on your PATH</strong></summary>
 
-*Bytes and line counts are measured directly via `./bin/hil measure --target .`; token figures are heuristic estimates (`chars / 4`), not billed API measurements.*
+```bash
+ln -sf /path/to/harness-improvement-loop/bin/hil /opt/homebrew/bin/hil
+hil --version
+```
 
-| Context Tier | Measured Size | Heuristic Token Estimate | When Loaded |
+</details>
+
+---
+
+## Project-Scoped Modes
+
+Toggle automatic observation per repository right inside chat — inspired by [Ponytail](https://github.com/dietrichgebert/ponytail). Each project keeps its own setting (shared across subdirectories and linked Git worktrees, isolated from other repos).
+
+| Mode | In Chat (Claude Code) | CLI | Behavior |
 | :--- | :--- | :--- | :--- |
-| Native Claude plugin auto-eligible L1 (`observe`) | **392 B** | **~98 tokens** | Startup (auto-selection) |
-| Manual-only L1 (`audit` + `improve` + `inventory`, `disable-model-invocation: true`) | 943 B | ~236 tokens | Slash menu only |
-| Optional Codex/Gemini routing snippet (`AGENTS.md`) | 549 B (6 lines) | ~137 tokens | Always loaded (Codex/Gemini) |
-| Level 2 `SKILL.md` bodies (`observe` / `audit` / `improve` / `inventory`) | 5,873 B / 3,742 B / 3,918 B / 3,342 B | ~1,468 / ~936 / ~980 / ~836 | Only on invocation |
-| Level 3 `references/` (3 files, plus on-demand `hil taxonomy`) | 23,810 B total | ~5,953 total | Only on demand |
-| `.harness-loop/` incident history | **0 B** | **0 tokens** | Never auto-injected |
+| **`on` / `auto`** *(default)* | `/harness-improvement-loop:observe on` | `hil mode on` | Auto-eligible observation **ON** + manual capture works. |
+| **`manual`** | `/harness-improvement-loop:observe manual` | `hil mode manual` | Auto-eligible **OFF** (auto-captures deterministically blocked); explicit user calls still capture. |
+| **`off`** | `/harness-improvement-loop:observe off` | `hil mode off` | Observation **OFF** for this repo; `audit`, `inventory`, and `improve` remain available. |
+| **Check status** | `/harness-improvement-loop:observe status` | `hil mode` | Prints active project mode without creating `.harness-loop/`. |
 
-## Verification Results
+*(On Codex / Gemini, use `$observe off|manual|on|status` or `hil mode ...`.)*
+
+---
+
+## Commands & Skills
+
+Only `observe` is auto-eligible (when project mode is `auto`). Every other skill is strictly **manual-only** (`disable-model-invocation: true`), adding **0 bytes** to auto-activation context.
+
+| Skill | Slash Command | Invocation | Purpose |
+| :--- | :--- | :--- | :--- |
+| **`observe`** | `/harness-improvement-loop:observe` | Auto-eligible + manual | Capture meaningful failures, human corrections, resource waste, or agent degradation — or toggle `on\|manual\|off\|status`. |
+| **`inventory`** | `/harness-improvement-loop:inventory` | Manual only | Read-only baseline discovery of existing repo capabilities across 12 categories & 15 concerns (works with 0 incidents). |
+| **`audit`** | `/harness-improvement-loop:audit` | Manual only | Deterministic pre-audit (0 extra LLM calls): cluster recurring patterns, cross-link `inventory.json`, check if no change is needed. |
+| **`improve`** | `/harness-improvement-loop:improve` | Manual only | Propose smallest intervention, enforce human approval, track 2-stage validation, and export sanitized lessons. |
+
+---
+
+## How It Works
+
+```text
+Normal Coding Session (Claude Code / Codex / Gemini)
+   │
+   ├─ SessionStart (read-only) ──► Displays project observe status (default: ON / auto)
+   │
+   ├─ Meaningful Failure / Correction / Degradation (never TDD red tests)
+   │     └─► observe ─► `hil capture` / `hil append`
+   │           ├─ Observe-mode guard (enforces auto / manual / off)
+   │           ├─ Secret scanner (blocks or --redact)
+   │           ├─ Duplicate detector (Jaccard + component + category)
+   │           ├─ Epistemic validator (facts ≠ hypotheses ≠ verified root cause)
+   │           └─ Atomic write + flock ─► <repo>/.harness-loop/incidents/INC-*.json
+   │
+   └─ On-Demand Audit (`hil audit` — 0 extra LLM calls)
+         ├─ Clusters by failure mode, concern, gap, category, component
+         ├─ Cross-checks existing repo capabilities (`inventory.json`)
+         ├─ Proposes smallest effective intervention (`hil improve propose`)
+         ├─ Waits for explicit human approval (`hil improve decide --decision approved`)
+         ├─ Stage 1: Regression check (`hil improve verify-regression`)
+         ├─ Stage 2: Real-world sessions (`hil improve observe`)
+         └─ Optional sanitized export (`hil export-lesson --out ...`)
+```
+
+### The Smallest-Intervention Ladder
+
+When an audit finds a recurring pattern (≥ 2 incidents) or a high/critical systemic risk, climb from the top and **stop at the lowest-cost rung that works**:
+
+1. **Do nothing / fix software defect only** — default for isolated one-off bugs.
+2. **Prune bloat or remove conflict** — delete conflicting instructions, unused skills, or redundant checks.
+3. **Clarify requirements, concise doc, or better error message** — fix unclear contracts at the source.
+4. **Strengthen existing verification** — add a targeted regression test or fast scoped test target.
+5. **Add a deterministic mechanical check** — linter, type rule, structural test, or small project CLI.
+6. **Improve an existing skill or context discovery** — fix what exists before inventing something new.
+7. **Add a new workflow or permission boundary** — only after lower-cost options are ruled out, with explicit rollback criteria.
+
+---
+
+## Concern & Failure-Mode Taxonomy
+
+Progressively loaded on demand via `hil taxonomy` — **never injected into every coding session**.
+
+### 7 Distinct Conceptual Entities
+`Concern` (quality attribute) · `Capability` (`CAP-*`) · `Failure Mode` (recognizable pattern) · `Incident` (`INC-*`) · `Root Cause` (suspected vs. verified) · `Intervention` (`IMP-*`) · `Validation` (regression vs. real-world)
+
+### Coverage at a Glance
+- **15 Orthogonal Concerns** across 4 domains: *Context & Knowledge*, *Execution & Tooling* (including Tool/Environment Contracts & Multi-Agent Coordination), *Integrity, Safety & Efficiency* (including Evaluation Integrity, Permission Boundaries & AI Resource Efficiency), and *Collaboration & Harness Evolution*.
+- **30 Extensible Failure Modes** (many-to-many with Concerns) — plus `unclassified`, `unknown`, and `custom:<slug>` so ambiguous observations are never forced into rigid buckets.
+- **8 Observable Agent Performance Degradation Signals**: repeatedly ignoring requirements, losing original objective, repeating unsuccessful approaches, increasingly inconsistent decisions, repair-induced regressions, claiming completion without verification, excessive complexity without progress, and post-compaction information loss.
+- **AI Resource Efficiency**: tracks measured tokens (source required), heuristic estimates, and subscription quota observations separately — always guarded by a `value_vs_cost_assessment` so high-value complex work is never mislabeled as waste.
+
+```bash
+# Query only the taxonomy slice you need
+hil taxonomy                                           # 7 entities + 15 concern IDs
+hil taxonomy --concerns                                # Detailed concern map
+hil taxonomy --failure-modes --concern context_management
+hil taxonomy --degradation                             # 8 signals + 7 non-model checks + manual interventions
+```
+
+See [docs/concern-and-failure-taxonomy.md](docs/concern-and-failure-taxonomy.md) for primary research citations, taxonomy critique, known limitations, and open research questions.
+
+---
+
+## Deterministic Guardrails
+
+Instead of relying solely on prompt compliance, `bin/hil` enforces key invariants in code:
+
+| Guardrail | What `hil` Enforces |
+| :--- | :--- |
+| **Epistemic separation** | Blocks setting `root_cause_status="verified"` without concrete `verification_evidence`; blocks writing `root_cause.statement` while status is `hypothesis`/`unverified`. |
+| **No premature model blame** | Blocks verifying `model_capability_limitation` / model regression until ≥ 2 non-model explanations (`context`, `tooling`, `instructions`, `environment`, `task_complexity`, `model_configuration`, `ordinary_output_variability`) are investigated. |
+| **Human approval gate** | Blocks moving an improvement to `implemented`, `regression_verified`, or `observed_effective` unless `human_decision.decision == "approved"`. |
+| **Two-stage validation** | Passing a regression test (`regression_verified`) cannot automatically claim real-world effectiveness (`observed_effective`). |
+| **Value-vs-cost & metric honesty** | `resource_inefficiency` requires `value_vs_cost_assessment`; measured tokens require `measured_tokens.source`; subscription quota stays separate from tokens. |
+| **Secret & privacy protection** | Blocks common API keys/tokens/passwords before disk write unless `--redact` is passed; auto-writes `.harness-loop/.gitignore` (`*`); refuses writes inside plugin caches. |
+| **Anti-bloat & MVP scope** | Warns on high-cost proposals from 1-off bugs, unconsidered simpler alternatives, indiscriminate model downgrades/escalations, automatic degradation execution, and automated agent intelligence scoring. |
+
+---
+
+## Measured Context Overhead
+
+*Bytes and line counts are measured directly from disk via `./bin/hil measure --target .`; token figures are heuristic estimates (`chars / 4`), not billed API measurements.*
+
+| Context Tier | Measured Size | Heuristic Tokens | When Loaded |
+| :--- | ---: | ---: | :--- |
+| Auto-eligible Level-1 (`observe` frontmatter) | **392 B** | **~98** | Startup (auto-selection) |
+| Manual-only Level-1 (`audit` + `improve` + `inventory`) | 943 B | ~236 | Slash menu only |
+| Optional Codex/Gemini routing snippet (`AGENTS.md`) | 549 B (6 lines) | ~137 | Always loaded (Codex/Gemini) |
+| Level-2 `SKILL.md` bodies (`observe` / `audit` / `improve` / `inventory`) | 5,873 / 3,742 / 3,918 / 3,342 B | ~1,468 / ~936 / ~980 / ~836 | Only on invocation |
+| Level-3 `references/` (3 files, plus on-demand `hil taxonomy`) | 23,810 B total | ~5,953 total | Only on demand |
+| `.harness-loop/` incident & inventory store | **0 B** | **0** | Never auto-injected |
+
+---
+
+## Project Storage & Privacy
+
+- **One canonical store per project**: Claude Code, Codex, and Gemini all share `<project_root>/.harness-loop/`.
+- **Worktree-safe**: Invoking `hil` inside nested subdirectories or linked Git worktrees (`claude -w`, Superpowers worktrees) resolves to the **primary repository root**, so captured incidents survive `git worktree remove`.
+- **Private & lazy by default**: `.harness-loop/` is created only when needed (first valid capture, `inventory init`, or explicit `hil mode <val>`) and auto-excluded from Git via `.harness-loop/.gitignore` (`*`).
+- **Intentional sanitized export**: Share reusable engineering lessons to a git-tracked path via `hil export-lesson <IMP-ID> --out <tracked-path>` (automatically strips project names, absolute paths, and secrets).
+
+---
+
+## What This MVP Intentionally Does NOT Do
+
+- No per-tool hooks (`PreToolUse` / `PostToolUse`) capturing noisy TDD failures or typos.
+- No automatic execution of degradation interventions (auto-reset, auto-escalation, auto-routing).
+- No automated "agent intelligence scoring", continuous telemetry daemons, or speculative monitoring.
+- No speculative deficiency backlogs generated from empty inventory categories.
+- No automatic editing of global `~/.claude`, `~/.codex`, or `~/.gemini` instructions.
+
+---
+
+## Verification
 
 ```bash
 /usr/bin/python3 -m unittest discover -s tests -v
 ```
-- **49 / 49 tests pass** on macOS built-in Python `3.9.6` and Homebrew Python `3.14.6`, covering:
-  - All 13 representative failure/guardrail scenarios + CLI end-to-end (`tests/test_harness_loop.py`).
-  - Native Claude Code plugin manifest & `hooks/hooks.json` validation, real `claude 2.1.89` lifecycle (`marketplace add`, `install`, `list`, `disable`, `enable`, version bump `0.4.0` -> `0.4.1` + `update`, `uninstall`) in an isolated temp `HOME`, canonical primary-repo resolution across nested subdirs & linked Git worktrees (with incident survival after `git worktree remove`), true lazy init, private `.harness-loop/.gitignore` exclusion + intentional sanitized `--out` export, plugin cache write guard, and coexistence with mock `superpowers`/`ponytail` plugins (`tests/test_claude_plugin.py`).
-  - All 8 Initial Harness Inventory criteria (`tests/test_inventory.py`).
-  - AI Resource Management inventory discovery, measured-vs-estimated-vs-quota epistemic guards, value-vs-cost validation, audit clustering, and waste-elimination-first improvement policy (`tests/test_resource_management.py`).
-  - Extensible Concern & Failure-Mode Taxonomy (7-entity separation, multi-label clustering, `unclassified`/`unknown`/`custom:<slug>`, all 8 Agent Performance Degradation behavioral signals, anti-premature-model-blame guardrails, MVP no-auto-execution / no-intelligence-scoring guards, Inventory concern mapping, legacy v1.0 backward compatibility, and zero startup overhead regression in `tests/test_taxonomy_and_degradation.py`).
-  - Project-scoped Ponytail-style observe mode toggles (`on`/`auto`, `manual`, `off`, `status`), default-ON lazy-init behavior, Git worktree sharing & cross-project isolation, deterministic capture enforcement, and read-only `SessionStart` banner hook (`tests/test_observe_mode.py`).
-- Live interactive LLM skill activation and side-by-side testing with your real installed plugins remain **unverified until live session trials** (see [docs/live-trial-protocol.md](docs/live-trial-protocol.md)).
 
-## Documentation Index
+- **49 / 49 tests pass** on macOS built-in Python `3.9.6` and Homebrew Python `3.14.6`:
+  - [`tests/test_harness_loop.py`](tests/test_harness_loop.py) — 14 core incident, deduplication, epistemic, approval, redaction, and CLI end-to-end tests.
+  - [`tests/test_claude_plugin.py`](tests/test_claude_plugin.py) — 8 native plugin packaging, real `claude 2.1.89` lifecycle (`validate`, `marketplace add`, `install`, `disable`, `enable`, `update`, `uninstall`), worktree resolution, lazy init, and coexistence tests.
+  - [`tests/test_inventory.py`](tests/test_inventory.py) — 8 Initial Harness Inventory baseline, stable-ID refresh, secret safety, and audit-linking tests.
+  - [`tests/test_resource_management.py`](tests/test_resource_management.py) — 5 AI resource discovery, epistemic metric separation, value-vs-cost, and optimization policy tests.
+  - [`tests/test_taxonomy_and_degradation.py`](tests/test_taxonomy_and_degradation.py) — 9 multi-label concern/failure-mode, `unclassified`/`custom:*`, 8 degradation signals, anti-model-blame, legacy v1.0 compatibility, and progressive lookup tests.
+  - [`tests/test_observe_mode.py`](tests/test_observe_mode.py) — 5 project-scoped observe mode (`on`/`auto`, `manual`, `off`), default-ON lazy init, worktree sharing, deterministic blocking, and `SessionStart` hook banner tests.
+- *Honest boundary:* Live LLM auto-activation and real multi-plugin side-by-side behavior remain **unverified until live session trials** (see [docs/live-trial-protocol.md](docs/live-trial-protocol.md)).
 
-- [docs/concern-and-failure-taxonomy.md](docs/concern-and-failure-taxonomy.md) — Evidence-backed Concern Map, extensible Failure-Mode Taxonomy, Agent Performance Degradation protocol, known limitations & unresolved research questions.
-- [docs/claude-code-plugin.md](docs/claude-code-plugin.md) — Native Claude Code plugin guide, all 7 lifecycle commands, verification matrix, provider limitations.
-- [docs/research-summary.md](docs/research-summary.md) — Targeted research, local host inspection, rejected alternatives, verified references.
-- [docs/architecture.md](docs/architecture.md) — Storage ADR, deterministic guardrails, known limitations, evidence-driven future backlog.
-- [docs/installation-and-rollback.md](docs/installation-and-rollback.md) — Project-local install, preview, backup, rollback for Codex/Gemini/Claude.
-- [docs/harness-lab-export-boundary.md](docs/harness-lab-export-boundary.md) — Future Harness Lab export contract.
-- [docs/live-trial-protocol.md](docs/live-trial-protocol.md) — Live session trial protocol (including `--plugin-dir` + Superpowers/Ponytail side-by-side test).
+---
+
+## Documentation
+
+| Guide | What's Inside |
+| :--- | :--- |
+| [docs/claude-code-plugin.md](docs/claude-code-plugin.md) | Native Claude Code plugin guide, all 7 lifecycle commands, `SessionStart` hook & verification matrix. |
+| [docs/concern-and-failure-taxonomy.md](docs/concern-and-failure-taxonomy.md) | Research synthesis, critique of existing taxonomies, 15-concern map, 30 failure modes, degradation protocol & open questions. |
+| [docs/architecture.md](docs/architecture.md) | Storage ADR, concurrency/worktree policy, deterministic guardrails, known limitations & future backlog. |
+| [docs/installation-and-rollback.md](docs/installation-and-rollback.md) | Project-local installation, dry-run preview, backups, and rollback for Codex, Gemini, and Claude. |
+| [docs/research-summary.md](docs/research-summary.md) | Pre-implementation research across Claude Code, Codex, and Gemini CLI + rejected alternatives. |
+| [docs/harness-lab-export-boundary.md](docs/harness-lab-export-boundary.md) | Sanitized lesson export schema for future Harness Lab integration. |
+| [docs/live-trial-protocol.md](docs/live-trial-protocol.md) | Hands-on protocol for testing auto-activation and side-by-side plugin coexistence. |

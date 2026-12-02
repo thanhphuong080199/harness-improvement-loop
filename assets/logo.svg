@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none" role="img" aria-label="Harness Improvement Loop logo">
+  <defs>
+    <linearGradient id="bg" x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="border" x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#475569" stop-opacity="0.7"/>
+      <stop offset="100%" stop-color="#1E293B" stop-opacity="0.9"/>
+    </linearGradient>
+    <linearGradient id="arcTop" x1="30" y1="30" x2="98" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="55%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+    <linearGradient id="arcBottom" x1="98" y1="98" x2="30" y2="72" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2DD4BF"/>
+      <stop offset="55%" stop-color="#14B8A6"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+    <linearGradient id="checkGrad" x1="50" y1="54" x2="78" y2="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5EEAD4"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="64" cy="64" r="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2DD4BF" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#2DD4BF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Rounded tile container (crisp on both GitHub Light and Dark themes) -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)" stroke="url(#border)" stroke-width="2"/>
+  <circle cx="64" cy="64" r="28" fill="url(#glow)"/>
+
+  <!-- Upper loop arc (Observe -> Audit) -->
+  <path d="M 33.4 51.6 A 33 33 0 0 1 95.4 53.8" stroke="url(#arcTop)" stroke-width="7.5" stroke-linecap="round"/>
+  <path d="M 99.1 44.2 L 95.4 53.8 L 86.8 48.2" stroke="#6366F1" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Lower loop arc (Improve -> Validate) -->
+  <path d="M 94.6 76.4 A 33 33 0 0 1 32.6 74.2" stroke="url(#arcBottom)" stroke-width="7.5" stroke-linecap="round"/>
+  <path d="M 28.9 83.8 L 32.6 74.2 L 41.2 79.8" stroke="#0EA5E9" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Center evidence-verified check -->
+  <path d="M 51.5 64.8 L 60.2 73.5 L 77.5 55.2" stroke="url(#checkGrad)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
