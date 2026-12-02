@@ -12,7 +12,7 @@
 [![Python](https://img.shields.io/badge/python-3.9%2B%20stdlib-2563eb?style=flat-square)](#)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-16a34a?style=flat-square)](#)
 [![Startup Overhead](https://img.shields.io/badge/startup%20L1-392%20B%20(~98%20tok)-0f766e?style=flat-square)](#measured-context-overhead)
-[![Tests](https://img.shields.io/badge/tests-52%2F52%20passing-16a34a?style=flat-square)](#verification)
+[![Tests](https://img.shields.io/badge/tests-54%2F54%20passing-16a34a?style=flat-square)](#verification)
 [![Agents](https://img.shields.io/badge/works%20with-Claude%20Code%20%7C%20Codex%20%7C%20Gemini-7c3aed?style=flat-square)](#installation)
 
 [Installation](#installation) · [Modes](#project-scoped-modes) · [How It Works](#how-it-works) · [Evaluate Effectiveness](#evaluating-effectiveness) · [Taxonomy](#concern--failure-mode-taxonomy) · [Guardrails](#deterministic-guardrails) · [Docs](#documentation)
@@ -178,11 +178,13 @@ hil metrics --json   # Machine-readable report
 
 | Question | Metric Computed by `hil metrics` | What Good vs. Bad Looks Like |
 | :--- | :--- | :--- |
-| **Are recurring failures actually dropping?** | **Post-intervention recurrence** (`post_fix_recurrence_count` per implemented `IMP-*`) & monthly active trend | Matching failure modes drop toward `0` after an improvement is implemented. |
-| **Do improvements hold up in real work?** | **`observed_effective` rate** & **`rollback` rate** over implemented improvements | High rollback rate signals premature fixes or over-engineered proposals. |
+| **Are recurring failures actually dropping?** | **Post-intervention recurrence** (`post_fix_recurrence_count`), **Git exposure** (`unexposed` vs. commits since fix), & monthly trend | `0` recurrences *after real commits* (`exposed`), not merely `unexposed` (0 commits). |
+| **Mechanical vs. soft rules holding up?** | **`enforcement_kind`** (`mechanical` vs. `soft`), **`observed_effective` rate**, & **`rollback` rate** | If a `soft` prose rule recurs, `hil metrics` flags an escalation hint to upgrade to a linter / structural test. |
 | **Is `observe` creating noise?** | **Noise rate** (`dismissed / total_incidents`) & **duplicate rate** | >20–30% dismissed means `observe` is firing too aggressively on noise. |
 | **Does auto-observe actually trigger?** | **Auto vs. manual capture share** (`invocation_source: auto` vs. `manual`) | Near `0%` auto means auto-activation is missing signals — consider switching to `manual` or reviewing skill triggers. |
 | **Is `audit` resisting bloat?** | **Proposal approval rate** & **no-harness-change share** (`triaged_no_harness_change`) | Very low approval rate means proposals are too heavy; healthy loops routinely conclude *"fix defect only"*. |
+
+> **Tip for repo-wide coding conventions** (e.g., *"no unwanted comments"*, *"inherit BaseService"*): tag each distinct rule with a specific `--failure-mode custom:<slug>` (such as `custom:no_extra_comments` and `custom:service_class_pattern`). `hil metrics` automatically matches recurrences by the specific `custom:<slug>` so separate conventions never pollute each other's counts.
 
 *(When sample size is small — `<5` active incidents or `<2` implemented improvements — `hil metrics` prints an explicit sample-size warning instead of overclaiming trends.)*
 
@@ -276,14 +278,14 @@ Instead of relying solely on prompt compliance, `bin/hil` enforces key invariant
 /usr/bin/python3 -m unittest discover -s tests -v
 ```
 
-- **52 / 52 tests pass** on macOS built-in Python `3.9.6` and Homebrew Python `3.14.6`:
+- **54 / 54 tests pass** on macOS built-in Python `3.9.6` and Homebrew Python `3.14.6`:
   - [`tests/test_harness_loop.py`](tests/test_harness_loop.py) — 14 core incident, deduplication, epistemic, approval, redaction, and CLI end-to-end tests.
   - [`tests/test_claude_plugin.py`](tests/test_claude_plugin.py) — 8 native plugin packaging, real `claude 2.1.89` lifecycle (`validate`, `marketplace add`, `install`, `disable`, `enable`, `update`, `uninstall`), worktree resolution, lazy init, and coexistence tests.
   - [`tests/test_inventory.py`](tests/test_inventory.py) — 8 Initial Harness Inventory baseline, stable-ID refresh, secret safety, and audit-linking tests.
   - [`tests/test_resource_management.py`](tests/test_resource_management.py) — 5 AI resource discovery, epistemic metric separation, value-vs-cost, and optimization policy tests.
   - [`tests/test_taxonomy_and_degradation.py`](tests/test_taxonomy_and_degradation.py) — 9 multi-label concern/failure-mode, `unclassified`/`custom:*`, 8 degradation signals, anti-model-blame, legacy v1.0 compatibility, and progressive lookup tests.
   - [`tests/test_observe_mode.py`](tests/test_observe_mode.py) — 5 project-scoped observe mode (`on`/`auto`, `manual`, `off`), default-ON lazy init, worktree sharing, deterministic blocking, and `SessionStart` hook banner tests.
-  - [`tests/test_metrics.py`](tests/test_metrics.py) — 3 read-only effectiveness metrics, `invocation_source` persistence, post-intervention recurrence, sample-size/blind-spot reporting, and zero-overhead tests.
+  - [`tests/test_metrics.py`](tests/test_metrics.py) — 5 read-only effectiveness metrics, `invocation_source` persistence, `custom:<slug>` convention isolation, Git exposure (`unexposed` vs. `exposed`), mechanical-vs-soft escalation hints, and zero-overhead tests.
 - *Honest boundary:* Live LLM auto-activation and real multi-plugin side-by-side behavior remain **unverified until live session trials** (see [docs/live-trial-protocol.md](docs/live-trial-protocol.md)).
 
 ---
