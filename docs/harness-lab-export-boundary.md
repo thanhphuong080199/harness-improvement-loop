@@ -4,7 +4,9 @@ This document defines the clean data contract between **Harness Improvement Loop
 
 ## 1. Design Principles
 
-- **One-way export boundary**: `hil export-lesson <IMP-ID> [--save]` produces a self-contained JSON document under `.harness-loop/lessons/LES-YYYYMMDD-xxxx.json` (or stdout).
+- **One-way export boundary**:
+  - `hil export-lesson <IMP-ID> --save` saves a self-contained JSON document under private `.harness-loop/lessons/LES-YYYYMMDD-xxxx.json` (git-excluded by default).
+  - `hil export-lesson <IMP-ID> --out <tracked-path>` writes a **sanitized** lesson JSON to an explicit path (e.g. `docs/harness-lessons/LES-....json`) when you intentionally want to version-control a reusable artifact (`--out` rejects `--no-sanitize`).
 - **Project observation vs. generalized lesson**:
   - `validation_scope == "unvalidated_observation"` or `"regression_checked"` -> `lesson_scope = "project_specific_observation"`.
   - `validation_scope == "locally_validated"` (ONLY reachable when `status == "observed_effective"` with recorded `real_world_observations`) -> `lesson_scope = "generalizable_candidate"`.

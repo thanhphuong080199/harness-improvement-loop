@@ -121,23 +121,53 @@ class TestClaudeCodePluginPackaging(unittest.TestCase):
             os.chdir(sub)
             resolved_sub = resolve_project_root()
             self.assertEqual(resolved_sub, repo.resolve())
-            self.assertEqual(detect_workspace_kind(resolved_sub), "git_repo")
+            self.assertEqual(detect_workspace_kind(resolved_sub, invoked_from=sub), "git_repo")
 
-            # 2. Real git worktree + subdirectory inside worktree
+            # 2. Real git worktree + subdirectory inside worktree -> shares ONE canonical store at primary repo root
             wt = self.tmp / "feature-worktree"
             _run_git(["worktree", "add", "-b", "feat/x", str(wt)], repo)
             wt_sub = wt / "pkg"
             wt_sub.mkdir()
             os.chdir(wt_sub)
             resolved_wt = resolve_project_root()
-            self.assertEqual(resolved_wt, wt.resolve())
-            self.assertEqual(detect_workspace_kind(resolved_wt), "git_worktree")
-            # Ensure worktree has a .git file (not dir) and gets its own isolated store
+            self.assertEqual(resolved_wt, repo.resolve())
+            self.assertEqual(detect_workspace_kind(resolved_wt, invoked_from=wt_sub), "git_worktree_shared")
             self.assertTrue((wt / ".git").is_file())
-            wt_store = ProjectStore(resolved_wt)
-            meta = wt_store.init()
-            self.assertEqual(meta["workspace_kind"], "git_worktree")
-            self.assertFalse((repo / ".harness-loop").exists())
+
+            # Capture from Claude Code inside worktree + Codex inside main repo -> SAME canonical store
+            shared_store = ProjectStore(resolved_wt)
+            inc_wt, _ = shared_store.save_incident(
+                new_incident(
+                    project_id="main-repo",
+                    coding_agent="claude-code",
+                    trigger="user_reported_runtime_bug",
+                    category="verification_gap",
+                    user_reported_symptom="Worktree endpoint missed validation",
+                    expected_behavior="HTTP 400 on bad input",
+                    actual_behavior="HTTP 500",
+                    suspected_harness_gap="inadequate_runtime_verification",
+                )
+            )
+            inc_codex, _ = ProjectStore(repo).save_incident(
+                new_incident(
+                    project_id="main-repo",
+                    coding_agent="codex",
+                    trigger="user_reported_runtime_bug",
+                    category="verification_gap",
+                    user_reported_symptom="Billing handler crashed on empty payload",
+                    expected_behavior="HTTP 400",
+                    actual_behavior="HTTP 500 KeyError",
+                    suspected_harness_gap="inadequate_runtime_verification",
+                )
+            )
+            self.assertFalse((wt / ".harness-loop").exists())
+            self.assertTrue((repo / ".harness-loop").is_dir())
+
+            # Delete temporary worktree -> incident captured in worktree SURVIVES in primary repo store!
+            os.chdir(repo)
+            _run_git(["worktree", "remove", "--force", str(wt)], repo)
+            ids = {i["incident_id"] for i in ProjectStore(repo).list_incidents()}
+            self.assertEqual(ids, {inc_wt["incident_id"], inc_codex["incident_id"]})
 
             # 3. Non-repository directory (no .git anywhere above inside tmp)
             non_git = self.tmp / "plain-folder"
@@ -222,7 +252,7 @@ class TestClaudeCodePluginPackaging(unittest.TestCase):
 
         r_list = _run_claude(self.claude_bin, ["plugin", "list"], fake_home)
         self.assertIn("harness-improvement-loop@harness-improvement-loop-marketplace", r_list.stdout)
-        self.assertIn("0.2.0", r_list.stdout)
+        self.assertIn("0.2.1", r_list.stdout)
         self.assertIn("enabled", r_list.stdout)
 
         # 2. Locate cached plugin binary & execute it against TWO separate repositories
@@ -233,7 +263,7 @@ class TestClaudeCodePluginPackaging(unittest.TestCase):
             / "cache"
             / "harness-improvement-loop-marketplace"
             / "harness-improvement-loop"
-            / "0.2.0"
+            / "0.2.1"
         )
         cached_hil = cached_root / "bin" / "hil"
         self.assertTrue(cached_hil.is_file(), f"Cached hil not found at {cached_hil}")
@@ -338,10 +368,10 @@ class TestClaudeCodePluginPackaging(unittest.TestCase):
         )
         self.assertEqual(r_en.returncode, 0, r_en.stderr)
 
-        # 4. Simulate version bump 0.2.0 -> 0.2.1 and run marketplace update + plugin update
+        # 4. Simulate version bump 0.2.1 -> 0.2.2 and run marketplace update + plugin update
         for rel in (".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"):
             p = plugin_src / rel
-            p.write_text(p.read_text(encoding="utf-8").replace("0.2.0", "0.2.1"), encoding="utf-8")
+            p.write_text(p.read_text(encoding="utf-8").replace("0.2.1", "0.2.2"), encoding="utf-8")
 
         r_mu = _run_claude(
             self.claude_bin,
@@ -357,7 +387,7 @@ class TestClaudeCodePluginPackaging(unittest.TestCase):
         )
         self.assertEqual(r_upd.returncode, 0, r_upd.stderr + r_upd.stdout)
         r_list3 = _run_claude(self.claude_bin, ["plugin", "list"], fake_home)
-        self.assertIn("0.2.1", r_list3.stdout)
+        self.assertIn("0.2.2", r_list3.stdout)
 
         # Incident data in both repos is 100% preserved after plugin update
         self.assertEqual(ProjectStore(repo_a).get_incident(inc_a_id)["incident_id"], inc_a_id)
@@ -440,6 +470,145 @@ class TestClaudeCodePluginPackaging(unittest.TestCase):
         self.assertEqual(auto_skills, ["observe"])
         self.assertEqual(manual_skills, ["audit", "improve"])
         self.assertLess(psd["auto_eligible_level1_bytes"], 500)
+
+    def test_08_true_lazy_init_private_gitignore_and_intentional_sanitized_export(self) -> None:
+        repo = self.tmp / "private-app"
+        repo.mkdir()
+        _run_git(["init"], repo)
+        _run_git(["config", "user.email", "test@example.com"], repo)
+        _run_git(["config", "user.name", "Test User"], repo)
+        (repo / "README.md").write_text("# Private App\n", encoding="utf-8")
+        _run_git(["add", "README.md"], repo)
+        _run_git(["commit", "-m", "init"], repo)
+
+        # 1. Read-only commands AND a blocked capture (secret detected) must NOT initialize `.harness-loop/`
+        subprocess.run([sys.executable, str(HIL_BIN), "list"], cwd=str(repo), check=True, capture_output=True)
+        subprocess.run([sys.executable, str(HIL_BIN), "audit"], cwd=str(repo), check=True, capture_output=True)
+        bad_cap = subprocess.run(
+            [
+                sys.executable,
+                str(HIL_BIN),
+                "capture",
+                "--agent",
+                "claude-code",
+                "--trigger",
+                "manual",
+                "--category",
+                "runtime_bug",
+                "--symptom",
+                "Failed with sk-proj-1234567890abcdefghijklmnop",
+                "--expected",
+                "OK",
+                "--actual",
+                "401",
+            ],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(bad_cap.returncode, 0)
+        self.assertFalse((repo / ".harness-loop").exists(), ".harness-loop/ must remain uninitialized on failed capture")
+
+        # 2. First valid capture initializes lazily AND creates private `.harness-loop/.gitignore`
+        ok_cap = subprocess.run(
+            [
+                sys.executable,
+                str(HIL_BIN),
+                "capture",
+                "--agent",
+                "gemini",
+                "--trigger",
+                "user_reported_runtime_bug",
+                "--category",
+                "verification_gap",
+                "--symptom",
+                "Order API crashes when discount is omitted",
+                "--expected",
+                "HTTP 201",
+                "--actual",
+                "HTTP 500",
+                "--json",
+            ],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        inc_id = json.loads(ok_cap.stdout)["saved"]["incident_id"]
+        self.assertTrue((repo / ".harness-loop" / ".gitignore").is_file())
+
+        # Raw incident store must be completely invisible to `git status` and excluded from `git add -A`
+        st1 = _run_git(["status", "--porcelain"], repo)
+        self.assertEqual(st1.stdout.strip(), "")
+        _run_git(["add", "-A"], repo)
+        st2 = _run_git(["status", "--porcelain"], repo)
+        self.assertEqual(st2.stdout.strip(), "")
+
+        # 3. Propose an improvement and intentionally export a sanitized lesson to a tracked path via `--out`
+        prop = subprocess.run(
+            [
+                sys.executable,
+                str(HIL_BIN),
+                "improve",
+                "propose",
+                "--incidents",
+                inc_id,
+                "--outcome",
+                "improve_existing_capability",
+                "--intervention-type",
+                "regression_test",
+                "--problem",
+                "Order API integration gap",
+                "--baseline",
+                inc_id,
+                "--simpler-alt",
+                "Manual test checklist",
+                "--intervention",
+                "Add integration smoke test",
+                "--expected-outcome",
+                "Catch HTTP 500 before merge",
+                "--verify",
+                "pytest tests/test_orders.py",
+                "--rollback",
+                "Remove if flaky",
+                "--json",
+            ],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        imp_id = json.loads(prop.stdout)["saved"]["improvement_id"]
+
+        # Unsanitized export to `--out` must be blocked
+        tracked_out = repo / "docs" / "harness-lessons" / "lesson.json"
+        blocked_out = subprocess.run(
+            [sys.executable, str(HIL_BIN), "export-lesson", imp_id, "--out", str(tracked_out), "--no-sanitize"],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(blocked_out.returncode, 0)
+        self.assertFalse(tracked_out.exists())
+
+        # Sanitized export to `--out` succeeds and is cleanly trackable by git while raw `.harness-loop/` stays ignored
+        ok_out = subprocess.run(
+            [sys.executable, str(HIL_BIN), "export-lesson", imp_id, "--out", str(tracked_out)],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertTrue(tracked_out.is_file(), ok_out.stdout)
+        exported = json.loads(tracked_out.read_text(encoding="utf-8"))
+        self.assertEqual(exported["provenance"]["source_project_id"], "<REDACTED_PROJECT>")
+        self.assertTrue(exported["competency_inference_disallowed"])
+
+        st3 = _run_git(["status", "--porcelain"], repo)
+        self.assertIn("docs/", st3.stdout)
+        self.assertNotIn(".harness-loop", st3.stdout)
 
 
 if __name__ == "__main__":

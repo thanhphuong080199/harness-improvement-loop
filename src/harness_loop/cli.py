@@ -45,6 +45,7 @@ from .store import (
     ProjectStore,
     SensitiveDataError,
     StoreError,
+    _atomic_write_json,
     inspect_workspace,
     resolve_project_root,
 )
@@ -380,6 +381,11 @@ def _cmd_improve_list(args: argparse.Namespace) -> int:
 
 
 def _cmd_export_lesson(args: argparse.Namespace) -> int:
+    if args.out and args.no_sanitize:
+        raise ValidationError(
+            "Refusing to write an unsanitized lesson to --out (potentially version-controlled). "
+            "Omit --no-sanitize when exporting to a tracked path."
+        )
     store = _store_from_args(args)
     lesson = build_engineering_lesson(
         store,
@@ -391,12 +397,17 @@ def _cmd_export_lesson(args: argparse.Namespace) -> int:
     saved_path: Optional[Path] = None
     if args.save:
         saved_path = store.save_lesson(lesson, redact=True)
-    if args.json or not args.save:
+    out_path: Optional[Path] = None
+    if args.out:
+        out_path = Path(args.out).expanduser().resolve()
+        _atomic_write_json(out_path, lesson)
+    if args.json or (not args.save and not args.out):
         _print_json(lesson)
     else:
+        dests = [str(p) for p in (saved_path, out_path) if p is not None]
         print(
             f"Exported lesson {lesson['lesson_id']} (scope={lesson['validation_scope']}, "
-            f"confidence={lesson['confidence']}) -> {saved_path}"
+            f"confidence={lesson['confidence']}) -> {', '.join(dests)}"
         )
     return 0
 
@@ -472,6 +483,8 @@ def _cmd_workspace(args: argparse.Namespace) -> int:
     if args.json:
         _print_json(info)
     else:
+        if info["invoked_cwd"] != info["active_workspace"]:
+            print(f"Invoked from:     {info['invoked_cwd']}")
         print(f"Active workspace: {info['active_workspace']} ({info['workspace_kind']})")
         print(f"Store directory:  {info['store_dir']}")
         print(f"Plugin code root: {info['plugin_code_root']}")
@@ -650,7 +663,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp_exp.add_argument("--context", help="Abstracted project context summary")
     sp_exp.add_argument("--applicability", action="append", help="Applicability condition (repeatable)")
     sp_exp.add_argument("--no-sanitize", action="store_true", help="Keep project identifiers and paths")
-    sp_exp.add_argument("--save", action="store_true", help="Save lesson JSON into .harness-loop/lessons/")
+    sp_exp.add_argument("--save", action="store_true", help="Save lesson JSON into private .harness-loop/lessons/")
+    sp_exp.add_argument("--out", help="Write sanitized lesson JSON to an explicit (optionally git-tracked) file path")
     sp_exp.add_argument("--json", action="store_true")
     sp_exp.set_defaults(func=_cmd_export_lesson)
 

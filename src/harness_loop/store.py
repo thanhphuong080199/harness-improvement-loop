@@ -109,24 +109,80 @@ def assert_safe_workspace(project_root: Path) -> None:
         )
 
 
-def detect_workspace_kind(root: Path) -> str:
-    """Classify the resolved workspace as git_repo, git_worktree, or non_git_dir."""
+STORE_GITIGNORE_CONTENT = (
+    "# Private by default: keep raw incident evidence, improvements, metadata,\n"
+    "# locks, and backups excluded from version control across all repositories.\n"
+    "# To intentionally version a sanitized, reusable engineering lesson, export it\n"
+    "# to a tracked path via: `hil export-lesson <IMP-ID> --out <tracked-path>`\n"
+    "*\n"
+)
+
+
+def _resolve_worktree_primary_root(worktree_root: Path) -> Tuple[Path, str]:
+    """Resolve a linked Git worktree to its canonical primary repository root.
+
+    Policy: All linked worktrees of a normal (non-bare) Git repository share ONE canonical
+    `.harness-loop/` store at the primary repository root so incidents survive temporary
+    worktree removal (e.g., `claude -w`). For worktrees attached to a bare repository
+    (no primary working tree), falls back safely to the worktree root.
+    """
+    dot_git = worktree_root / ".git"
+    if not dot_git.is_file():
+        return worktree_root, "git_repo" if dot_git.is_dir() else "non_git_dir"
+
+    try:
+        first_line = dot_git.read_text(encoding="utf-8", errors="replace").splitlines()[0].strip()
+    except (OSError, IndexError):
+        return worktree_root, "git_worktree_bare_fallback"
+
+    if not first_line.startswith("gitdir:"):
+        return worktree_root, "git_worktree_bare_fallback"
+
+    raw_gitdir = first_line.split(":", 1)[1].strip()
+    gitdir = Path(raw_gitdir)
+    if not gitdir.is_absolute():
+        gitdir = (worktree_root / gitdir).resolve()
+    else:
+        gitdir = gitdir.resolve()
+
+    commondir_file = gitdir / "commondir"
+    if commondir_file.is_file():
+        try:
+            rel_common = commondir_file.read_text(encoding="utf-8", errors="replace").strip()
+            common_dir = (gitdir / rel_common).resolve()
+            if common_dir.name == ".git" and common_dir.is_dir():
+                return common_dir.parent.resolve(), "git_worktree_shared"
+        except OSError:
+            pass
+    elif gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
+        return gitdir.parent.parent.parent.resolve(), "git_worktree_shared"
+
+    return worktree_root, "git_worktree_bare_fallback"
+
+
+def detect_workspace_kind(root: Path, invoked_from: Optional[Path] = None) -> str:
+    """Classify the resolved workspace as git_repo, git_worktree_shared, git_worktree_bare_fallback, or non_git_dir."""
+    if invoked_from is not None:
+        cur = invoked_from.resolve()
+        for candidate in (cur, *cur.parents):
+            if _is_plugin_cache_path(candidate):
+                break
+            if (candidate / ".git").is_file():
+                _, kind = _resolve_worktree_primary_root(candidate)
+                return kind
+            if (candidate / ".git").is_dir():
+                return "git_repo"
     dot_git = root / ".git"
     if dot_git.is_dir():
         return "git_repo"
     if dot_git.is_file():
-        try:
-            content = dot_git.read_text(encoding="utf-8", errors="replace").strip()
-            if content.startswith("gitdir:"):
-                return "git_worktree"
-        except OSError:
-            pass
-        return "git_worktree"
+        _, kind = _resolve_worktree_primary_root(root)
+        return kind
     return "non_git_dir"
 
 
 def resolve_project_root(explicit_root: Optional[str] = None) -> Path:
-    """Resolve the active workspace root (git root, git worktree root, or non-git directory).
+    """Resolve the canonical project root (primary git root for repos & worktrees, or non-git dir).
 
     Always resolves from explicit_root or Path.cwd(), never from the plugin installation path.
     """
@@ -134,27 +190,27 @@ def resolve_project_root(explicit_root: Optional[str] = None) -> Path:
         start = Path(explicit_root).expanduser().resolve()
         if start.is_file():
             start = start.parent
-    else:
-        start = Path.cwd().resolve()
-
-    # If explicit_root already points to a non-git dir, honor it directly unless inside a git repo
-    # only when explicit_root is omitted; when explicit_root is given, check it directly first.
-    if explicit_root:
-        if (start / STORE_DIR_NAME).is_dir() or (start / ".git").exists():
-            return start
+        if (start / ".git").is_file():
+            primary, _ = _resolve_worktree_primary_root(start)
+            return primary
         return start
 
+    start = Path.cwd().resolve()
     for candidate in (start, *start.parents):
         if _is_plugin_cache_path(candidate):
             # Never walk upward out of or into a plugin cache directory
             return start
-        if (candidate / STORE_DIR_NAME).is_dir() or (candidate / ".git").exists():
+        if (candidate / ".git").is_file():
+            primary, _ = _resolve_worktree_primary_root(candidate)
+            return primary
+        if (candidate / ".git").is_dir() or (candidate / STORE_DIR_NAME).is_dir():
             return candidate
     return start
 
 
 def inspect_workspace(explicit_root: Optional[str] = None) -> Dict[str, Any]:
-    """Return diagnostic details distinguishing plugin install root from active workspace."""
+    """Return diagnostic details distinguishing plugin install root from canonical active workspace."""
+    invoked = Path(explicit_root).expanduser().resolve() if explicit_root else Path.cwd().resolve()
     active_root = resolve_project_root(explicit_root)
     plugin_install_root = Path(__file__).resolve().parents[2]
     safe = True
@@ -166,8 +222,9 @@ def inspect_workspace(explicit_root: Optional[str] = None) -> Dict[str, Any]:
         safety_error = str(exc)
 
     return {
+        "invoked_cwd": str(invoked),
         "active_workspace": str(active_root),
-        "workspace_kind": detect_workspace_kind(active_root),
+        "workspace_kind": detect_workspace_kind(active_root, invoked_from=invoked),
         "store_dir": str(active_root / STORE_DIR_NAME),
         "plugin_code_root": str(plugin_install_root),
         "env_claude_plugin_root": os.environ.get("CLAUDE_PLUGIN_ROOT"),
@@ -258,6 +315,9 @@ class ProjectStore:
         self.incidents_dir.mkdir(parents=True, exist_ok=True)
         self.improvements_dir.mkdir(parents=True, exist_ok=True)
         self.lessons_dir.mkdir(parents=True, exist_ok=True)
+        gitignore_path = self.store_dir / ".gitignore"
+        if not gitignore_path.exists():
+            gitignore_path.write_text(STORE_GITIGNORE_CONTENT, encoding="utf-8")
         if self.meta_path.is_file():
             meta = _read_json(self.meta_path)
             if project_id and project_id.strip():
@@ -374,14 +434,17 @@ class ProjectStore:
         force_new: bool = False,
         duplicate_threshold: float = 0.50,
     ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-        with self._locked():
-            self.init(record.get("project_id"))
-            guarded = self._guard_secrets(record, redact=redact)
-            validate_incident(guarded)
+        # True lazy init: validate workspace, secrets, and schema BEFORE creating `.harness-loop/`
+        assert_safe_workspace(self.project_root)
+        guarded = self._guard_secrets(record, redact=redact)
+        validate_incident(guarded)
 
+        with self._locked():
             similar = self.find_similar_incidents(guarded, threshold=duplicate_threshold)
             if similar and not force_new:
                 raise DuplicateIncidentError(similar)
+
+            self.init(guarded.get("project_id"))
 
             # Link top related incidents if caller explicitly forced a new record
             if similar and force_new:
@@ -437,17 +500,20 @@ class ProjectStore:
         *,
         redact: bool = False,
     ) -> Dict[str, Any]:
-        with self._locked():
-            self.init(record.get("project_id"))
-            guarded = self._guard_secrets(record, redact=redact)
-            validate_improvement(guarded)
+        # True lazy init: validate before touching disk
+        assert_safe_workspace(self.project_root)
+        guarded = self._guard_secrets(record, redact=redact)
+        validate_improvement(guarded)
 
-            # Verify every referenced motivating incident exists in this project's store.
-            for inc_id in guarded["motivating_incidents"]:
-                if not self.incident_path(inc_id).is_file():
-                    raise ValidationError(
-                        f"Motivating incident '{inc_id}' does not exist in {self.incidents_dir}."
-                    )
+        # Verify every referenced motivating incident exists BEFORE initializing store
+        for inc_id in guarded["motivating_incidents"]:
+            if not self.incident_path(inc_id).is_file():
+                raise ValidationError(
+                    f"Motivating incident '{inc_id}' does not exist in {self.incidents_dir}."
+                )
+
+        with self._locked():
+            self.init(guarded.get("project_id"))
 
             target = self.improvement_path(guarded["improvement_id"])
             if target.exists():

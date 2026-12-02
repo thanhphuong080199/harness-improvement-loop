@@ -2,5 +2,4 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .DS_Store
-.harness-loop/.lock
-.harness-loop/.backups/
+.harness-loop/

@@ -1,6 +1,6 @@
 # Native Claude Code Plugin Guide
 
-Harness Improvement Loop is packaged as a native Claude Code plugin (`harness-improvement-loop`, v0.2.0) with a self-hosted marketplace manifest (`harness-improvement-loop-marketplace`) while keeping the same canonical skills reusable by OpenAI Codex and Gemini CLI.
+Harness Improvement Loop is packaged as a native Claude Code plugin (`harness-improvement-loop`, v0.2.1) with a self-hosted marketplace manifest (`harness-improvement-loop-marketplace`) while keeping the same canonical skills reusable by OpenAI Codex and Gemini CLI.
 
 ## 1. Plugin Layout & Exposed Capabilities
 
@@ -89,13 +89,15 @@ claude plugin marketplace remove harness-improvement-loop-marketplace
 ```
 Project-local `.harness-loop/` directories inside your repositories are **completely unaffected** by plugin updates, disabling, or uninstallation.
 
-## 3. Project Isolation Guarantees
+## 3. Project Isolation & Worktree Storage Policy
 
 - `bin/hil` resolves the active workspace from `Path.cwd()` (or `--root`), **never** from `${CLAUDE_PLUGIN_ROOT}` or its own script path.
+- **Single canonical store per project**: Claude Code, Codex, and Gemini share the same `<project_root>/.harness-loop/` store.
 - Supported workspace shapes:
   - **Git repository root & subdirectories**: walks upward to `.git/` (`workspace_kind = "git_repo"`).
-  - **Git worktrees & subdirectories**: stops at the worktree root containing the `.git` file (`workspace_kind = "git_worktree"`), keeping each worktree's `.harness-loop/` isolated to its working tree.
+  - **Git worktrees & subdirectories**: follows `.git` (`gitdir:` + `commondir`) to the **primary repository root** (`workspace_kind = "git_worktree_shared"`), so all worktrees of the same repo share one canonical `.harness-loop/` and incidents survive `git worktree remove` (e.g. `claude -w`). Bare-repo worktrees fall back safely to the worktree root (`git_worktree_bare_fallback`).
   - **Non-repository directories**: stays in `cwd` (`workspace_kind = "non_git_dir"`).
+- **Private & lazy by default**: `.harness-loop/` is created lazily on the first valid incident capture and auto-writes `.harness-loop/.gitignore` (`*`), keeping raw evidence out of `git status` and `git add -A`. Export sanitized reusable lessons intentionally via `hil export-lesson <IMP-ID> --out <tracked-path>`.
 - **Plugin cache write guard**: `ProjectStore` deterministically refuses any write targeting paths inside `/.claude/plugins/`, `CLAUDE_PLUGIN_ROOT`, or `CLAUDE_PLUGIN_DATA`. Inspect resolution at any time with `hil workspace`.
 
 ## 4. Verification Matrix (Honest Separation of Layers)

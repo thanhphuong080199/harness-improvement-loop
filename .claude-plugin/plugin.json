@@ -1,6 +1,6 @@
 {
   "name": "harness-improvement-loop",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Evidence-driven improvement loop for AI coding-agent development harnesses: observe failures, audit recurring harness gaps, and validate approved improvements per repository.",
   "author": {
     "name": "thanhphuong080199"
