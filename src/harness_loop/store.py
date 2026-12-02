@@ -4,25 +4,32 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
-from . import SCHEMA_VERSION
+from . import SCHEMA_VERSION, __version__
 from .models import (
     ValidationError,
+    append_status_history,
     utc_now_iso,
     validate_improvement,
     validate_incident,
+    validate_observer_feedback,
+    validate_task,
 )
 from .redact import redact_object, scan_object
 
 STORE_DIR_NAME = ".harness-loop"
 INCIDENTS_DIR = "incidents"
 IMPROVEMENTS_DIR = "improvements"
+TASKS_DIR = "tasks"
+FEEDBACK_DIR = "feedback"
 LESSONS_DIR = "lessons"
 PROJECT_META_FILE = "project.json"
 LOCK_FILE = ".lock"
@@ -337,6 +344,76 @@ def compute_similarity(a: Dict[str, Any], b: Dict[str, Any]) -> float:
     return min(1.0, jaccard + comp_boost + cat_boost)
 
 
+def get_repo_revision(project_root: Path) -> Optional[str]:
+    """Read-only git HEAD short SHA if inside a git repository with commits; else None."""
+    root = project_root.resolve()
+    if not (root / ".git").exists():
+        return None
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--short=12", "HEAD"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if res.returncode != 0:
+        return None
+    sha = res.stdout.strip()
+    return sha or None
+
+
+def get_harness_revision(project_root: Path) -> Optional[str]:
+    """Deterministic read-only fingerprint of key repository harness files (instructions, skills, inventory)."""
+    root = project_root.resolve()
+    digest = hashlib.sha256()
+    found_any = False
+
+    candidates = [
+        "CLAUDE.md",
+        ".claude/CLAUDE.md",
+        "AGENTS.md",
+        "AGENTS.override.md",
+        "GEMINI.md",
+        ".claude/settings.json",
+        ".codex/hooks.json",
+        ".gemini/settings.json",
+        ".harness-loop/inventory.json",
+    ]
+    for rel in candidates:
+        p = root / rel
+        if p.is_file():
+            try:
+                raw = p.read_bytes()
+            except OSError:
+                continue
+            found_any = True
+            digest.update(rel.encode("utf-8"))
+            digest.update(b"\x00")
+            digest.update(hashlib.sha256(raw).digest())
+
+    for base in (".claude/skills", ".agents/skills", ".gemini/skills", "skills"):
+        bdir = root / base
+        if not bdir.is_dir():
+            continue
+        for skill_md in sorted(bdir.glob("*/SKILL.md")):
+            try:
+                raw = skill_md.read_bytes()
+            except OSError:
+                continue
+            found_any = True
+            rel = str(skill_md.relative_to(root))
+            digest.update(rel.encode("utf-8"))
+            digest.update(b"\x00")
+            digest.update(hashlib.sha256(raw).digest())
+
+    if not found_any:
+        return None
+    return f"hrv-{digest.hexdigest()[:10]}"
+
+
 class ProjectStore:
     """Project-local persistence layer under `<repo>/.harness-loop/`."""
 
@@ -345,6 +422,8 @@ class ProjectStore:
         self.store_dir = self.project_root / STORE_DIR_NAME
         self.incidents_dir = self.store_dir / INCIDENTS_DIR
         self.improvements_dir = self.store_dir / IMPROVEMENTS_DIR
+        self.tasks_dir = self.store_dir / TASKS_DIR
+        self.feedback_dir = self.store_dir / FEEDBACK_DIR
         self.lessons_dir = self.store_dir / LESSONS_DIR
         self.meta_path = self.store_dir / PROJECT_META_FILE
         self.lock_path = self.store_dir / LOCK_FILE
@@ -352,28 +431,48 @@ class ProjectStore:
     def is_initialized(self) -> bool:
         return self.meta_path.is_file()
 
+    def get_project_meta(self) -> Optional[Dict[str, Any]]:
+        """Read project.json without creating `.harness-loop/`."""
+        if self.meta_path.is_file():
+            return _read_json(self.meta_path)
+        return None
+
     def init(self, project_id: Optional[str] = None) -> Dict[str, Any]:
         assert_safe_workspace(self.project_root)
         self.incidents_dir.mkdir(parents=True, exist_ok=True)
         self.improvements_dir.mkdir(parents=True, exist_ok=True)
+        self.tasks_dir.mkdir(parents=True, exist_ok=True)
+        self.feedback_dir.mkdir(parents=True, exist_ok=True)
         self.lessons_dir.mkdir(parents=True, exist_ok=True)
         gitignore_path = self.store_dir / ".gitignore"
         if not gitignore_path.exists():
             gitignore_path.write_text(STORE_GITIGNORE_CONTENT, encoding="utf-8")
         if self.meta_path.is_file():
             meta = _read_json(self.meta_path)
-            if project_id and project_id.strip():
+            changed = False
+            if project_id and project_id.strip() and meta.get("project_id") != project_id.strip():
                 meta["project_id"] = project_id.strip()
+                changed = True
+            seen = list(meta.get("hil_versions_seen", []))
+            if __version__ not in seen:
+                seen.append(__version__)
+                meta["hil_versions_seen"] = seen
+                meta["hil_version"] = __version__
+                changed = True
+            if changed:
                 meta["updated_at"] = utc_now_iso()
                 _atomic_write_json(self.meta_path, meta)
             return meta
         now = utc_now_iso()
         meta = {
             "schema_version": SCHEMA_VERSION,
+            "hil_version": __version__,
+            "hil_versions_seen": [__version__],
             "project_id": (project_id or derive_project_id(self.project_root)).strip(),
             "workspace_kind": detect_workspace_kind(self.project_root),
             "created_at": now,
             "updated_at": now,
+            "observe_mode_history": [],
         }
         _atomic_write_json(self.meta_path, meta)
         return meta
@@ -410,11 +509,16 @@ class ProjectStore:
         mode = normalize_observe_mode(raw_mode)
         assert_safe_workspace(self.project_root)
         with self._locked():
+            prev_mode = self.get_observe_mode()["mode"]
             meta = self.init()
             now = utc_now_iso()
             meta["observe_mode"] = mode
             meta["observe_mode_updated_at"] = now
             meta["updated_at"] = now
+            hist = list(meta.get("observe_mode_history", []))
+            if prev_mode != mode or not hist:
+                hist.append({"timestamp": now, "from_mode": prev_mode, "to_mode": mode})
+            meta["observe_mode_history"] = hist
             _atomic_write_json(self.meta_path, meta)
         return self.get_observe_mode()
 
@@ -449,8 +553,22 @@ class ProjectStore:
     def improvement_path(self, improvement_id: str) -> Path:
         return self.improvements_dir / f"{improvement_id}.json"
 
+    def task_path(self, task_id: str) -> Path:
+        return self.tasks_dir / f"{task_id}.json"
+
+    def feedback_path(self, feedback_id: str) -> Path:
+        return self.feedback_dir / f"{feedback_id}.json"
+
     def lesson_path(self, lesson_id: str) -> Path:
         return self.lessons_dir / f"{lesson_id}.json"
+
+    def _stamp_revisions(self, record: Dict[str, Any]) -> None:
+        if not record.get("hil_version"):
+            record["hil_version"] = __version__
+        if record.get("repo_revision") is None:
+            record["repo_revision"] = get_repo_revision(self.project_root)
+        if record.get("harness_revision") is None:
+            record["harness_revision"] = get_harness_revision(self.project_root)
 
     def list_incidents(
         self,
@@ -542,6 +660,7 @@ class ProjectStore:
                 raise DuplicateIncidentError(similar)
 
             self.init(guarded.get("project_id"))
+            self._stamp_revisions(guarded)
 
             # Link top related incidents if caller explicitly forced a new record
             if similar and force_new:
@@ -566,8 +685,15 @@ class ProjectStore:
     ) -> Dict[str, Any]:
         with self._locked():
             rec = self.get_incident(incident_id)
+            prev_status = rec.get("resolution_status")
+            prev_hist_len = len(rec.get("status_history", [])) if isinstance(rec.get("status_history"), list) else 0
             mutator(rec)
-            rec["updated_at"] = utc_now_iso()
+            now = utc_now_iso()
+            rec["updated_at"] = now
+            new_status = rec.get("resolution_status")
+            cur_hist_len = len(rec.get("status_history", [])) if isinstance(rec.get("status_history"), list) else 0
+            if new_status and new_status != prev_status and cur_hist_len == prev_hist_len:
+                append_status_history(rec, new_status, timestamp=now)
             guarded = self._guard_secrets(rec, redact=redact)
             validate_incident(guarded)
             _atomic_write_json(self.incident_path(incident_id), guarded)
@@ -611,6 +737,7 @@ class ProjectStore:
 
         with self._locked():
             self.init(guarded.get("project_id"))
+            self._stamp_revisions(guarded)
 
             target = self.improvement_path(guarded["improvement_id"])
             if target.exists():
@@ -622,9 +749,16 @@ class ProjectStore:
                 for inc_id in guarded["motivating_incidents"]:
                     inc = self.get_incident(inc_id)
                     inc["links"]["proposed_improvement_id"] = guarded["improvement_id"]
+                    now = utc_now_iso()
                     if inc["resolution_status"] == "open":
                         inc["resolution_status"] = "linked_to_improvement"
-                    inc["updated_at"] = utc_now_iso()
+                        append_status_history(
+                            inc,
+                            "linked_to_improvement",
+                            note=guarded["improvement_id"],
+                            timestamp=now,
+                        )
+                    inc["updated_at"] = now
                     _atomic_write_json(self.incident_path(inc_id), inc)
 
             return guarded
@@ -638,12 +772,104 @@ class ProjectStore:
     ) -> Dict[str, Any]:
         with self._locked():
             rec = self.get_improvement(improvement_id)
+            prev_status = rec.get("status")
+            prev_hist_len = len(rec.get("status_history", [])) if isinstance(rec.get("status_history"), list) else 0
             mutator(rec)
-            rec["updated_at"] = utc_now_iso()
+            now = utc_now_iso()
+            rec["updated_at"] = now
+            new_status = rec.get("status")
+            cur_hist_len = len(rec.get("status_history", [])) if isinstance(rec.get("status_history"), list) else 0
+            if new_status and new_status != prev_status and cur_hist_len == prev_hist_len:
+                append_status_history(rec, new_status, timestamp=now)
             guarded = self._guard_secrets(rec, redact=redact)
             validate_improvement(guarded)
             _atomic_write_json(self.improvement_path(improvement_id), guarded)
             return guarded
+
+    def list_tasks(
+        self,
+        *,
+        outcome: Optional[str] = None,
+        task_category: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        if not self.tasks_dir.is_dir():
+            return []
+        records: List[Dict[str, Any]] = []
+        for path in sorted(self.tasks_dir.glob("TSK-*.json")):
+            rec = _read_json(path)
+            if outcome and rec.get("outcome") != outcome:
+                continue
+            if task_category and rec.get("task_category") != task_category:
+                continue
+            records.append(rec)
+        records.sort(key=lambda r: (r.get("timestamp", ""), r.get("task_id", "")))
+        return records
+
+    def get_task(self, task_id: str) -> Dict[str, Any]:
+        path = self.task_path(task_id)
+        if not path.is_file():
+            raise StoreError(f"Task not found: {task_id}")
+        return _read_json(path)
+
+    def save_task(
+        self,
+        record: Dict[str, Any],
+        *,
+        redact: bool = False,
+    ) -> Dict[str, Any]:
+        assert_safe_workspace(self.project_root)
+        guarded = self._guard_secrets(record, redact=redact)
+        validate_task(guarded)
+        with self._locked():
+            self.init(guarded.get("project_id"))
+            self._stamp_revisions(guarded)
+            target = self.task_path(guarded["task_id"])
+            if target.exists():
+                raise StoreError(f"Task ID collision: {guarded['task_id']}")
+            _atomic_write_json(target, guarded)
+            return guarded
+
+    def list_observer_feedback(
+        self,
+        *,
+        feedback_type: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        if not self.feedback_dir.is_dir():
+            return []
+        records: List[Dict[str, Any]] = []
+        for path in sorted(self.feedback_dir.glob("OBS-*.json")):
+            rec = _read_json(path)
+            if feedback_type and rec.get("feedback_type") != feedback_type:
+                continue
+            records.append(rec)
+        records.sort(key=lambda r: (r.get("timestamp", ""), r.get("feedback_id", "")))
+        return records
+
+    def save_observer_feedback(
+        self,
+        record: Dict[str, Any],
+        *,
+        redact: bool = False,
+    ) -> Dict[str, Any]:
+        assert_safe_workspace(self.project_root)
+        guarded = self._guard_secrets(record, redact=redact)
+        validate_observer_feedback(guarded)
+        with self._locked():
+            self.init(guarded.get("project_id"))
+            target = self.feedback_path(guarded["feedback_id"])
+            if target.exists():
+                raise StoreError(f"Feedback ID collision: {guarded['feedback_id']}")
+            _atomic_write_json(target, guarded)
+            return guarded
+
+    def list_lessons(self) -> List[Dict[str, Any]]:
+        if not self.lessons_dir.is_dir():
+            return []
+        records: List[Dict[str, Any]] = []
+        for path in sorted(self.lessons_dir.glob("LES-*.json")):
+            records.append(_read_json(path))
+        records.sort(key=lambda r: (r.get("exported_at", ""), r.get("lesson_id", "")))
+        return records
 
     def save_lesson(self, lesson: Dict[str, Any], *, redact: bool = False) -> Path:
         with self._locked():

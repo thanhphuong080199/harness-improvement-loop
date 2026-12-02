@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections import defaultdict
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
-from .store import ProjectStore
+from .store import ProjectStore, get_harness_revision, get_repo_revision
 from .taxonomy import EPISTEMIC_PLACEHOLDERS, NON_MODEL_EXPLANATION_DOMAINS
 
 MARKER_BEGIN = "<!-- HIL:BEGIN -->"
@@ -133,18 +133,52 @@ def discover_existing_harness(project_root: Path) -> Dict[str, Any]:
     }
 
 
+def _collect_imp_signals(
+    imp: Dict[str, Any],
+    incidents_by_id: Dict[str, Dict[str, Any]],
+) -> Dict[str, Set[str]]:
+    concerns: Set[str] = set()
+    failure_modes: Set[str] = set()
+    components: Set[str] = set()
+    tax = imp.get("taxonomy") if isinstance(imp.get("taxonomy"), dict) else {}
+    for c in tax.get("concerns", []):
+        if c and c not in EPISTEMIC_PLACEHOLDERS:
+            concerns.add(c)
+    for m in tax.get("failure_modes", []):
+        if m and m not in EPISTEMIC_PLACEHOLDERS:
+            failure_modes.add(m)
+    for inc_id in imp.get("motivating_incidents", []):
+        inc = incidents_by_id.get(inc_id)
+        if not inc:
+            continue
+        itax = inc.get("taxonomy") if isinstance(inc.get("taxonomy"), dict) else {}
+        for c in itax.get("concerns", []):
+            if c and c not in EPISTEMIC_PLACEHOLDERS:
+                concerns.add(c)
+        for m in itax.get("failure_modes", []):
+            if m and m not in EPISTEMIC_PLACEHOLDERS:
+                failure_modes.add(m)
+        for comp in inc.get("facts", {}).get("affected_components", []):
+            if comp:
+                components.add(comp)
+    return {"concerns": concerns, "failure_modes": failure_modes, "components": components}
+
+
 def evaluate_proposal_proportion(
     improvement: Dict[str, Any],
     incidents: List[Dict[str, Any]],
+    historical_improvements: Optional[List[Dict[str, Any]]] = None,
 ) -> List[str]:
-    """Deterministic anti-bloat warnings when a proposal may be disproportionate to the evidence."""
+    """Deterministic anti-bloat, historical-learning, and proportion warnings."""
     warnings: List[str] = []
+    incidents_by_id = {i["incident_id"]: i for i in incidents if i.get("incident_id")}
     motivating_ids = set(improvement.get("motivating_incidents", []))
     linked = [i for i in incidents if i.get("incident_id") in motivating_ids]
 
     outcome = improvement.get("outcome_type")
     cost = improvement.get("proposal", {}).get("estimated_cost")
     prob = improvement.get("problem", {})
+    prop = improvement.get("proposal", {})
     existing_caps = prob.get("existing_relevant_capabilities", [])
     simpler_alts = prob.get("simpler_alternatives", [])
 
@@ -155,7 +189,7 @@ def evaluate_proposal_proportion(
             + "); verify why improving an existing capability is insufficient before adding a new one."
         )
 
-    if outcome in ("add_new_capability", "improve_existing_capability") and not simpler_alts:
+    if outcome in ("add_new_capability", "improve_existing_capability", "replace_capability") and not simpler_alts:
         warnings.append(
             "No simpler alternatives are documented in 'problem.simpler_alternatives'. "
             "Document at least one lower-cost alternative or explain why doing nothing is insufficient."
@@ -170,7 +204,7 @@ def evaluate_proposal_proportion(
             )
 
     if linked and all(i.get("classification") == "ordinary_software_defect" for i in linked):
-        if outcome not in ("fix_defect_only", "defer", "reject"):
+        if outcome not in ("fix_defect_only", "defer", "reject", "gather_more_evidence"):
             warnings.append(
                 "All motivating incidents are classified as 'ordinary_software_defect'. "
                 "A harness change may be unnecessary unless a systemic verification gap is evidenced."
@@ -180,11 +214,62 @@ def evaluate_proposal_proportion(
         i.get("analysis", {}).get("root_cause_status") in ("unverified", "hypothesis")
         for i in linked
     ):
-        if outcome == "add_new_capability":
+        if outcome in ("add_new_capability", "replace_capability"):
             warnings.append(
                 "Motivating incident root causes are still unverified hypotheses; "
-                "prefer 'experiment_first' or verifying root cause before adding permanent harness complexity."
+                "prefer 'experiment_first' or 'gather_more_evidence' before adding permanent harness complexity."
             )
+
+    if prob.get("diagnosis_confidence") == "low" and outcome in ("add_new_capability", "replace_capability"):
+        warnings.append(
+            "Diagnosis confidence is 'low'; prefer 'gather_more_evidence' or a reversible 'experiment_first' "
+            "instead of introducing permanent harness complexity."
+        )
+
+    # Historical intervention learning guard (Scenario 10): warn if repeating an unsuccessful intervention without citing it.
+    if historical_improvements:
+        cur_id = improvement.get("improvement_id")
+        cur_type = improvement.get("intervention_type")
+        prior_refs = set(prob.get("prior_experience_refs", []) or [])
+        cur_sigs = _collect_imp_signals(improvement, incidents_by_id)
+        for prev in historical_improvements:
+            prev_id = prev.get("improvement_id")
+            if not prev_id or prev_id == cur_id:
+                continue
+            prev_status = prev.get("status")
+            prev_verdict = (prev.get("validation") or {}).get("effectiveness_verdict")
+            is_unsuccessful = prev_status in ("ineffective", "harmful", "rolled_back") or prev_verdict in (
+                "ineffective",
+                "harmful",
+                "rolled_back",
+            )
+            if not is_unsuccessful:
+                continue
+            if prev.get("intervention_type") != cur_type:
+                continue
+            prev_sigs = _collect_imp_signals(prev, incidents_by_id)
+            overlap_fm = cur_sigs["failure_modes"] & prev_sigs["failure_modes"]
+            overlap_c = cur_sigs["concerns"] & prev_sigs["concerns"]
+            if (overlap_fm or overlap_c) and prev_id not in prior_refs:
+                overlap_desc = ", ".join(sorted(overlap_fm or overlap_c))
+                warnings.append(
+                    f"Historical learning guard: prior intervention '{prev_id}' used the same mechanism "
+                    f"('{cur_type}') for [{overlap_desc}] and ended '{prev_status}' (verdict='{prev_verdict}'). "
+                    f"Inspect `hil show {prev_id}` and cite it in `--prior-experience` with new justification "
+                    f"before repeating this approach."
+                )
+
+    # Provider compatibility guard (Scenario 12)
+    pc = prop.get("provider_compatibility") if isinstance(prop.get("provider_compatibility"), dict) else {}
+    if (
+        pc.get("scope") == "provider_specific"
+        or improvement.get("intervention_type") == "provider_hook_or_scoped_rule"
+    ) and not str(pc.get("note", "")).strip():
+        warnings.append(
+            "Provider compatibility guard: provider-specific intervention has no compatibility note. "
+            "Document which coding agents are covered (Claude Code / Codex / Gemini) and any portability limitations "
+            "or untested providers via `--provider-note`."
+        )
 
     # Resource optimization policy guardrails
     int_type = improvement.get("intervention_type")
@@ -243,6 +328,334 @@ def evaluate_proposal_proportion(
             )
 
     return warnings
+
+
+def _assess_intervention_freshness(
+    imp: Dict[str, Any],
+    *,
+    current_harness_rev: Optional[str],
+    current_repo_rev: Optional[str],
+    post_recurrence_count: int = 0,
+) -> Dict[str, Any]:
+    """Assess whether a historical intervention's applicability may be stale or invalidated."""
+    status = imp.get("status", "proposed")
+    val = imp.get("validation") or {}
+    verdict = val.get("effectiveness_verdict", "pending")
+    impl_hrev = imp.get("implemented_harness_revision") or imp.get("harness_revision")
+    impl_rrev = imp.get("implemented_repo_revision") or imp.get("repo_revision")
+    reasons: List[str] = []
+
+    if status in ("ineffective", "harmful", "rolled_back", "removed") or verdict in (
+        "ineffective",
+        "harmful",
+        "rolled_back",
+        "removed",
+    ):
+        freshness = "unsuccessful_or_reverted"
+        reasons.append(f"Historical intervention ended '{status}' (verdict='{verdict}').")
+    elif post_recurrence_count > 0:
+        freshness = "regressed_or_invalidated"
+        reasons.append(
+            f"{post_recurrence_count} matching incident(s) recurred after implementation; re-evaluate effectiveness."
+        )
+    elif status not in ("observed_effective", "partially_effective", "adapted"):
+        freshness = "unverified_in_real_world"
+        reasons.append(f"Status is '{status}'; real-world effectiveness not yet established.")
+    elif impl_hrev and current_harness_rev and impl_hrev != current_harness_rev:
+        freshness = "harness_changed_verify_applicability"
+        reasons.append(
+            f"Harness revision changed since implementation ({impl_hrev} -> {current_harness_rev}); verify applicability before reusing."
+        )
+    elif impl_rrev and current_repo_rev and impl_rrev != current_repo_rev:
+        freshness = "repo_changed_verify_applicability"
+        reasons.append(
+            f"Repository revision advanced ({impl_rrev} -> {current_repo_rev}); confirm conditions still hold."
+        )
+    else:
+        freshness = "current"
+
+    return {
+        "freshness_status": freshness,
+        "implemented_harness_revision": impl_hrev,
+        "current_harness_revision": current_harness_rev,
+        "implemented_repo_revision": impl_rrev,
+        "current_repo_revision": current_repo_rev,
+        "reasons": reasons,
+    }
+
+
+def _count_post_fix_recurrences_for_imp(
+    imp: Dict[str, Any],
+    active_incidents: List[Dict[str, Any]],
+    incidents_by_id: Dict[str, Dict[str, Any]],
+) -> int:
+    cutoff = (
+        imp.get("implemented_at")
+        or (imp.get("validation") or {}).get("regression_verified_at")
+        or (imp.get("human_decision") or {}).get("decided_at")
+        or ""
+    )
+    if not cutoff:
+        return 0
+    sigs = _collect_imp_signals(imp, incidents_by_id)
+    target_fms = sigs["failure_modes"]
+    if not target_fms:
+        return 0
+    motivating = set(imp.get("motivating_incidents", []))
+    count = 0
+    for inc in active_incidents:
+        iid = inc.get("incident_id")
+        if not iid or iid in motivating:
+            continue
+        ts = str(inc.get("timestamp", ""))
+        if not ts or ts <= cutoff:
+            continue
+        itax = inc.get("taxonomy") if isinstance(inc.get("taxonomy"), dict) else {}
+        inc_fms = {m for m in itax.get("failure_modes", []) if m and m not in EPISTEMIC_PLACEHOLDERS}
+        if inc_fms & target_fms:
+            count += 1
+    return count
+
+
+def build_historical_recall(
+    store: ProjectStore,
+    *,
+    concern: Optional[str] = None,
+    failure_mode: Optional[str] = None,
+    component: Optional[str] = None,
+    intervention_type: Optional[str] = None,
+    outcome_group: str = "all",
+    query: Optional[str] = None,
+    limit: int = 15,
+) -> Dict[str, Any]:
+    """Read-only, progressive retrieval of relevant historical interventions and lessons (0 LLM calls).
+
+    Surfaces BOTH effective and unsuccessful/reverted interventions alongside explicit freshness flags
+    so future coding sessions and audits can learn from history without loading the entire store or
+    blindly following obsolete conclusions.
+    """
+    incidents = store.list_incidents()
+    active_incidents = [
+        i for i in incidents if i.get("resolution_status") not in ("duplicate", "dismissed")
+    ]
+    incidents_by_id = {i["incident_id"]: i for i in incidents if i.get("incident_id")}
+    improvements = store.list_improvements()
+    lessons = store.list_lessons()
+
+    cur_hrev = get_harness_revision(store.project_root)
+    cur_rrev = get_repo_revision(store.project_root)
+
+    q_tokens = {t for t in re.findall(r"[a-z0-9_./-]{3,}", (query or "").lower())}
+    comp_filter = (component or "").strip().lower()
+
+    matched_improvements: List[Dict[str, Any]] = []
+    for imp in improvements:
+        st = imp.get("status", "proposed")
+        verdict = (imp.get("validation") or {}).get("effectiveness_verdict", "pending")
+        is_effective = st in ("observed_effective", "partially_effective", "adapted") or verdict in (
+            "effective",
+            "partially_effective",
+            "adapted",
+        )
+        is_unsuccessful = st in ("ineffective", "harmful", "rolled_back", "removed", "rejected") or verdict in (
+            "ineffective",
+            "harmful",
+            "rolled_back",
+            "removed",
+        )
+
+        if outcome_group == "effective" and not is_effective:
+            continue
+        if outcome_group == "unsuccessful" and not is_unsuccessful:
+            continue
+
+        sigs = _collect_imp_signals(imp, incidents_by_id)
+        if concern and concern not in sigs["concerns"]:
+            continue
+        if failure_mode and failure_mode not in sigs["failure_modes"]:
+            continue
+        if intervention_type and imp.get("intervention_type") != intervention_type:
+            continue
+        if comp_filter and not any(comp_filter in c.lower() for c in sigs["components"]):
+            continue
+
+        score = 0
+        if concern and concern in sigs["concerns"]:
+            score += 3
+        if failure_mode and failure_mode in sigs["failure_modes"]:
+            score += 4
+        if comp_filter and any(comp_filter in c.lower() for c in sigs["components"]):
+            score += 3
+        if intervention_type and imp.get("intervention_type") == intervention_type:
+            score += 2
+        if q_tokens:
+            blob = " ".join(
+                [
+                    str(imp.get("problem", {}).get("original_problem", "")),
+                    str(imp.get("proposal", {}).get("intervention", "")),
+                    str(imp.get("intervention_type", "")),
+                    " ".join(sigs["concerns"]),
+                    " ".join(sigs["failure_modes"]),
+                    " ".join(sigs["components"]),
+                ]
+            ).lower()
+            hits = sum(1 for tok in q_tokens if tok in blob)
+            if hits == 0:
+                continue
+            score += hits
+
+        post_rec = _count_post_fix_recurrences_for_imp(imp, active_incidents, incidents_by_id)
+        freshness = _assess_intervention_freshness(
+            imp,
+            current_harness_rev=cur_hrev,
+            current_repo_rev=cur_rrev,
+            post_recurrence_count=post_rec,
+        )
+        val = imp.get("validation") or {}
+        prop = imp.get("proposal") or {}
+        matched_improvements.append(
+            {
+                "improvement_id": imp["improvement_id"],
+                "status": st,
+                "effectiveness_verdict": verdict,
+                "outcome_bucket": "unsuccessful" if is_unsuccessful else ("effective" if is_effective else "pending_or_in_progress"),
+                "outcome_type": imp.get("outcome_type"),
+                "intervention_type": imp.get("intervention_type"),
+                "problem": imp.get("problem", {}).get("original_problem", ""),
+                "intervention": prop.get("intervention", ""),
+                "concerns": sorted(sigs["concerns"]),
+                "failure_modes": sorted(sigs["failure_modes"]),
+                "affected_components": sorted(sigs["components"]),
+                "applicability_conditions": prop.get("applicability_conditions", []),
+                "provider_compatibility": prop.get("provider_compatibility"),
+                "observed_cost_impact": val.get("observed_cost_impact", "unknown"),
+                "remaining_limitations": val.get("remaining_limitations", ""),
+                "post_fix_recurrences": post_rec,
+                "freshness": freshness,
+                "prior_experience_refs": imp.get("problem", {}).get("prior_experience_refs", []),
+                "relevance_score": score,
+                "updated_at": imp.get("updated_at") or imp.get("created_at"),
+            }
+        )
+
+    matched_improvements.sort(
+        key=lambda r: (r["relevance_score"], r["outcome_bucket"] == "unsuccessful", r["updated_at"] or ""),
+        reverse=True,
+    )
+    matched_improvements = matched_improvements[: max(1, limit)]
+
+    matched_lessons: List[Dict[str, Any]] = []
+    for les in lessons:
+        ltax = les.get("taxonomy") if isinstance(les.get("taxonomy"), dict) else {}
+        l_concerns = set(ltax.get("concerns", []))
+        l_fms = set(ltax.get("failure_modes", []))
+        if concern and concern not in l_concerns:
+            continue
+        if failure_mode and failure_mode not in l_fms:
+            continue
+        if intervention_type and (les.get("intervention") or {}).get("intervention_type") != intervention_type:
+            continue
+        if q_tokens:
+            lblob = " ".join(
+                [
+                    str(les.get("engineering_problem", "")),
+                    str((les.get("intervention") or {}).get("description", "")),
+                    " ".join(l_concerns),
+                    " ".join(l_fms),
+                ]
+            ).lower()
+            if not any(tok in lblob for tok in q_tokens):
+                continue
+        matched_lessons.append(
+            {
+                "lesson_id": les.get("lesson_id"),
+                "validation_scope": les.get("validation_scope"),
+                "confidence": les.get("confidence"),
+                "engineering_problem": les.get("engineering_problem"),
+                "intervention_type": (les.get("intervention") or {}).get("intervention_type"),
+                "applicability_conditions": les.get("applicability_conditions", []),
+                "limitations": les.get("limitations", ""),
+                "source_improvement_id": (les.get("provenance") or {}).get("source_improvement_id"),
+            }
+        )
+
+    return {
+        "project_id": store.get_project_id(),
+        "store_initialized": store.is_initialized(),
+        "filters": {
+            "concern": concern,
+            "failure_mode": failure_mode,
+            "component": component,
+            "intervention_type": intervention_type,
+            "outcome_group": outcome_group,
+            "query": query,
+            "limit": limit,
+        },
+        "current_revisions": {
+            "repo_revision": cur_rrev,
+            "harness_revision": cur_hrev,
+        },
+        "summary": {
+            "total_improvements_scanned": len(improvements),
+            "matched_improvements": len(matched_improvements),
+            "effective_matches": sum(1 for m in matched_improvements if m["outcome_bucket"] == "effective"),
+            "unsuccessful_matches": sum(1 for m in matched_improvements if m["outcome_bucket"] == "unsuccessful"),
+            "stale_or_regressed_matches": sum(
+                1
+                for m in matched_improvements
+                if m["freshness"]["freshness_status"]
+                in ("harness_changed_verify_applicability", "repo_changed_verify_applicability", "regressed_or_invalidated")
+            ),
+            "matched_lessons": len(matched_lessons),
+        },
+        "historical_improvements": matched_improvements,
+        "exported_lessons": matched_lessons[: max(1, limit)],
+        "epistemic_note": (
+            "Historical interventions are inspectable engineering evidence, NOT permanent automatic rules. "
+            "Verify applicability conditions, check freshness status, and confirm current symptoms share the same root cause before reusing."
+        ),
+    }
+
+
+def format_historical_recall_markdown(recall: Dict[str, Any]) -> str:
+    s = recall["summary"]
+    lines: List[str] = [
+        f"# Historical Intervention Recall: `{recall['project_id']}`",
+        "",
+        f"- **Matched improvements:** {s['matched_improvements']} (scanned={s['total_improvements_scanned']} | "
+        f"effective={s['effective_matches']}, unsuccessful={s['unsuccessful_matches']}, "
+        f"stale/regressed={s['stale_or_regressed_matches']}) | **Lessons:** {s['matched_lessons']}",
+        f"- **Current revisions:** repo=`{recall['current_revisions']['repo_revision']}`, "
+        f"harness=`{recall['current_revisions']['harness_revision']}`",
+        f"- **Guidance:** {recall['epistemic_note']}",
+        "",
+        "## Matching Historical Improvements",
+    ]
+    if not recall["historical_improvements"]:
+        lines.append("- No matching historical improvements found for the given filters.")
+    for item in recall["historical_improvements"]:
+        fr = item["freshness"]["freshness_status"]
+        lines.append(
+            f"- `{item['improvement_id']}` [{item['status']} / verdict=`{item['effectiveness_verdict']}` | "
+            f"`{item['intervention_type']}` | freshness=`{fr}` | post_recurrences={item['post_fix_recurrences']}]"
+        )
+        lines.append(f"  - *Problem:* {item['problem']}")
+        lines.append(f"  - *Intervention:* {item['intervention']}")
+        if item["freshness"]["reasons"]:
+            lines.append(f"  - *Freshness note:* {'; '.join(item['freshness']['reasons'])}")
+        if item["applicability_conditions"]:
+            lines.append(f"  - *Applicability:* {'; '.join(item['applicability_conditions'])}")
+        if item["remaining_limitations"]:
+            lines.append(f"  - *Limitations:* {item['remaining_limitations']}")
+
+    if recall["exported_lessons"]:
+        lines.extend(["", "## Matching Local Exported Lessons"])
+        for les in recall["exported_lessons"]:
+            lines.append(
+                f"- `{les['lesson_id']}` [scope=`{les['validation_scope']}` | confidence=`{les['confidence']}` | "
+                f"from=`{les['source_improvement_id']}`]: {les['engineering_problem']}"
+            )
+    return "\n".join(lines) + "\n"
 
 
 def build_pre_audit_report(store: ProjectStore) -> Dict[str, Any]:
@@ -461,6 +874,10 @@ def build_pre_audit_report(store: ProjectStore) -> Dict[str, Any]:
             "Inspect existing harness capabilities first and prefer the smallest effective intervention."
         )
 
+    incidents_by_id = {i["incident_id"]: i for i in incidents if i.get("incident_id")}
+    cur_hrev = get_harness_revision(store.project_root)
+    cur_rrev = get_repo_revision(store.project_root)
+
     improvement_summary = {
         "total": len(improvements),
         "pending_human_decision": [
@@ -482,13 +899,98 @@ def build_pre_audit_report(store: ProjectStore) -> Dict[str, Any]:
             for imp in improvements
             if imp.get("status") == "observed_effective"
         ],
+        "partially_effective": [
+            imp["improvement_id"]
+            for imp in improvements
+            if imp.get("status") == "partially_effective"
+        ],
+        "adapted": [
+            imp["improvement_id"] for imp in improvements if imp.get("status") == "adapted"
+        ],
+        "unsuccessful_or_reverted": [
+            {
+                "improvement_id": imp["improvement_id"],
+                "status": imp.get("status"),
+                "verdict": (imp.get("validation") or {}).get("effectiveness_verdict"),
+                "intervention_type": imp.get("intervention_type"),
+                "problem": imp.get("problem", {}).get("original_problem", ""),
+            }
+            for imp in improvements
+            if imp.get("status") in ("ineffective", "harmful", "rolled_back", "removed", "rejected")
+        ],
         "proportion_warnings": {
             imp["improvement_id"]: warnings
             for imp in improvements
-            for warnings in [evaluate_proposal_proportion(imp, incidents)]
+            for warnings in [
+                evaluate_proposal_proportion(imp, incidents, historical_improvements=improvements)
+            ]
             if warnings
         },
     }
+
+    # Progressive historical experience matching current open/recurring failure modes & concerns
+    open_fms: Set[str] = set()
+    open_concerns: Set[str] = set()
+    open_components: Set[str] = set()
+    for inc in open_incidents:
+        itax = inc.get("taxonomy") if isinstance(inc.get("taxonomy"), dict) else {}
+        open_fms.update(m for m in itax.get("failure_modes", []) if m and m not in EPISTEMIC_PLACEHOLDERS)
+        open_concerns.update(c for c in itax.get("concerns", []) if c and c not in EPISTEMIC_PLACEHOLDERS)
+        open_components.update(inc.get("facts", {}).get("affected_components", []))
+
+    relevant_history: List[Dict[str, Any]] = []
+    for imp in improvements:
+        if imp.get("status") == "proposed":
+            continue
+        sigs = _collect_imp_signals(imp, incidents_by_id)
+        matched_fms = sorted(sigs["failure_modes"] & open_fms)
+        matched_concerns = sorted(sigs["concerns"] & open_concerns)
+        matched_comps = sorted(sigs["components"] & open_components)
+        if not (matched_fms or matched_concerns or matched_comps):
+            continue
+        post_rec = _count_post_fix_recurrences_for_imp(imp, active_incidents, incidents_by_id)
+        freshness = _assess_intervention_freshness(
+            imp,
+            current_harness_rev=cur_hrev,
+            current_repo_rev=cur_rrev,
+            post_recurrence_count=post_rec,
+        )
+        relevant_history.append(
+            {
+                "improvement_id": imp["improvement_id"],
+                "status": imp.get("status"),
+                "effectiveness_verdict": (imp.get("validation") or {}).get("effectiveness_verdict", "pending"),
+                "intervention_type": imp.get("intervention_type"),
+                "matched_failure_modes": matched_fms,
+                "matched_concerns": matched_concerns,
+                "matched_components": matched_comps,
+                "freshness_status": freshness["freshness_status"],
+                "freshness_reasons": freshness["reasons"],
+                "post_fix_recurrences": post_rec,
+                "problem": imp.get("problem", {}).get("original_problem", ""),
+            }
+        )
+
+    # Lightweight cumulative harness complexity signals (Scenario 19)
+    cumulative_complexity_signals: List[str] = []
+    total_instr_bytes = sum(i.get("bytes", 0) for i in existing_harness.get("instructions", []))
+    if total_instr_bytes > 12288:
+        cumulative_complexity_signals.append(
+            f"Always-loaded instructions total {total_instr_bytes} bytes (>12 KiB); review for pruning or path-scoping before adding more rules."
+        )
+    auto_skills = [
+        s for s in existing_harness.get("skills", []) if not s.get("disable_model_invocation")
+    ]
+    unique_auto_names = sorted({s.get("name", "") for s in auto_skills if s.get("name")})
+    if len(unique_auto_names) >= 4:
+        cumulative_complexity_signals.append(
+            f"{len(unique_auto_names)} auto-eligible skills detected ({', '.join(unique_auto_names[:6])}); check for overlapping triggers or consolidation opportunities."
+        )
+    ineffective_or_stale_count = len(improvement_summary["unsuccessful_or_reverted"])
+    if ineffective_or_stale_count >= 2:
+        cumulative_complexity_signals.append(
+            f"{ineffective_or_stale_count} historical improvement(s) ended ineffective/harmful/rolled_back/removed; prefer simplifying or replacing over stacking new rules."
+        )
 
     taxonomy_summary = {
         "by_concern": {k: list(v) for k, v in sorted(by_concern.items())},
@@ -515,6 +1017,11 @@ def build_pre_audit_report(store: ProjectStore) -> Dict[str, Any]:
         "existing_harness": existing_harness,
         "inventory_summary": inventory_summary,
         "improvements": improvement_summary,
+        "historical_experience": {
+            "relevant_to_open_incidents": relevant_history[:10],
+            "recall_command_hint": "hil recall --concern <id> | --failure-mode <id> | --component <path>",
+        },
+        "cumulative_complexity_signals": cumulative_complexity_signals,
     }
 
 
@@ -615,13 +1122,38 @@ def format_pre_audit_markdown(report: Dict[str, Any]) -> str:
         f"- Total={imps['total']}, pending_decision={imps['pending_human_decision']}, "
         f"awaiting_regression={imps['awaiting_regression_verification']}, "
         f"awaiting_real_world={imps['awaiting_real_world_observation']}, "
-        f"observed_effective={imps['observed_effective']}"
+        f"observed_effective={imps['observed_effective']}, "
+        f"partially_effective={imps.get('partially_effective', [])}, "
+        f"adapted={imps.get('adapted', [])}"
     )
+    unsuc = imps.get("unsuccessful_or_reverted", [])
+    if unsuc:
+        lines.append("- Unsuccessful / reverted / rejected historical interventions (do not repeat blindly):")
+        for u in unsuc:
+            lines.append(
+                f"  - `{u['improvement_id']}` [{u['status']} / verdict=`{u['verdict']}` | `{u['intervention_type']}`]: {u['problem']}"
+            )
     if imps["proportion_warnings"]:
-        lines.append("- Anti-bloat warnings:")
+        lines.append("- Anti-bloat & historical-learning warnings:")
         for imp_id, ws in imps["proportion_warnings"].items():
             for w in ws:
                 lines.append(f"  - `{imp_id}`: {w}")
+
+    rel_hist = (report.get("historical_experience") or {}).get("relevant_to_open_incidents", [])
+    if rel_hist:
+        lines.extend(["", "## Relevant Historical Interventions (Inspect Freshness Before Reusing)"])
+        for h in rel_hist:
+            matched = ", ".join(h["matched_failure_modes"] + h["matched_concerns"] + h["matched_components"])
+            lines.append(
+                f"- `{h['improvement_id']}` [{h['status']} | `{h['intervention_type']}` | freshness=`{h['freshness_status']}`] "
+                f"matches=[{matched}] — {h['problem']}"
+            )
+
+    comp_sigs = report.get("cumulative_complexity_signals", [])
+    if comp_sigs:
+        lines.extend(["", "## Cumulative Harness Complexity Signals (Consider Consolidation / Removal)"])
+        for s in comp_sigs:
+            lines.append(f"- {s}")
 
     return "\n".join(lines) + "\n"
 

@@ -10,12 +10,24 @@ from typing import Any, List, Optional
 
 from . import __version__
 from .audit import (
+    build_historical_recall,
     build_pre_audit_report,
     evaluate_proposal_proportion,
+    format_historical_recall_markdown,
     format_pre_audit_markdown,
     measure_overhead,
 )
 from .export import build_engineering_lesson
+from .impact import (
+    build_case_study,
+    build_impact_report,
+    compare_before_after_improvement,
+    format_case_study_markdown,
+    format_impact_csv,
+    format_impact_markdown,
+    resolve_days_window,
+    resolve_unique_stores,
+)
 from .install import (
     SUPPORTED_PROVIDERS,
     canonical_skills_root,
@@ -34,25 +46,36 @@ from .inventory import (
 )
 from .metrics import build_metrics_report, format_metrics_markdown
 from .models import (
+    COST_IMPACTS,
     COST_LEVELS,
+    DIAGNOSIS_CONFIDENCE_LEVELS,
+    EFFECTIVENESS_VERDICTS,
     HUMAN_DECISIONS,
     IMPROVEMENT_INTERVENTION_TYPES,
     IMPROVEMENT_OUTCOME_TYPES,
     INCIDENT_CATEGORIES,
     INCIDENT_CLASSIFICATIONS,
     INCIDENT_RESOLUTION_STATUSES,
+    OBSERVER_FEEDBACK_TYPES,
     PRIORITY_LEVELS,
+    PROVIDER_SCOPES,
     ROOT_CAUSE_STATUSES,
     SEVERITIES,
     SUSPECTED_HARNESS_GAPS,
+    TASK_CATEGORIES,
     TASK_COMPLEXITIES,
     TASK_OUTCOMES,
+    TASK_SAMPLING_MODES,
+    TIME_HORIZONS,
     ValidationError,
+    append_status_history,
     build_degradation_evidence,
     build_resource_evidence,
     build_taxonomy_tags,
     new_improvement,
     new_incident,
+    new_observer_feedback,
+    new_task,
     utc_now_iso,
 )
 from .store import (
@@ -63,6 +86,8 @@ from .store import (
     SensitiveDataError,
     StoreError,
     _atomic_write_json,
+    get_harness_revision,
+    get_repo_revision,
     inspect_workspace,
     resolve_project_root,
 )
@@ -218,6 +243,7 @@ def _cmd_capture(args: argparse.Namespace) -> int:
         taxonomy_notes=args.taxonomy_note or "",
         degradation_evidence=degradation_evidence,
         invocation_source=args.invocation_source,
+        task_id=args.task_id,
     )
     saved, similar = store.save_incident(
         rec,
@@ -410,8 +436,17 @@ def _cmd_show(args: argparse.Namespace) -> int:
         _print_json(store.get_incident(args.record_id))
     elif args.record_id.startswith("IMP-"):
         _print_json(store.get_improvement(args.record_id))
+    elif args.record_id.startswith("TSK-"):
+        _print_json(store.get_task(args.record_id))
+    elif args.record_id.startswith("OBS-"):
+        path = store.feedback_path(args.record_id)
+        if not path.is_file():
+            raise StoreError(f"Feedback record not found: {args.record_id}")
+        _print_json(json.loads(path.read_text(encoding="utf-8")))
     else:
-        raise StoreError(f"Unrecognized ID prefix: {args.record_id} (expected INC-... or IMP-...)")
+        raise StoreError(
+            f"Unrecognized ID prefix: {args.record_id} (expected INC-..., IMP-..., TSK-..., or OBS-...)"
+        )
     return 0
 
 
@@ -427,11 +462,214 @@ def _cmd_audit(args: argparse.Namespace) -> int:
 
 def _cmd_metrics(args: argparse.Namespace) -> int:
     store = _store_from_args(args)
-    report = build_metrics_report(store)
+    since, until = resolve_days_window(args.days, args.since, args.until)
+    report = build_metrics_report(store, since=since, until=until)
     if args.json:
         _print_json(report)
     else:
         print(format_metrics_markdown(report), end="")
+    return 0
+
+
+def _cmd_task_log(args: argparse.Namespace) -> int:
+    store = _store_from_args(args)
+    project_id = store.get_project_id()
+
+    has_res = any(
+        [
+            args.measured_input_tokens is not None,
+            args.measured_output_tokens is not None,
+            args.measured_total_tokens is not None,
+            args.measured_source,
+            args.estimated_total_tokens is not None,
+            args.estimated_basis,
+            args.observed_quota,
+            args.duration_seconds is not None,
+        ]
+    )
+    resource_evidence = (
+        build_resource_evidence(
+            model=args.model or "",
+            reasoning_effort=args.reasoning_effort or "",
+            task_type=args.category or "",
+            task_complexity=args.complexity or "unknown",
+            task_outcome=args.outcome or "unknown",
+            measured_input_tokens=args.measured_input_tokens,
+            measured_output_tokens=args.measured_output_tokens,
+            measured_total_tokens=args.measured_total_tokens,
+            measured_source=args.measured_source or "",
+            estimated_total_tokens=args.estimated_total_tokens,
+            estimated_basis=args.estimated_basis or "",
+            observed_quota_consumption=args.observed_quota or "",
+            execution_duration_seconds=args.duration_seconds,
+        )
+        if has_res
+        else None
+    )
+
+    rec = new_task(
+        project_id=project_id,
+        summary=args.summary,
+        outcome=args.outcome,
+        coding_agent=args.agent,
+        task_category=args.category,
+        task_complexity=args.complexity,
+        model=args.model or "",
+        reasoning_effort=args.reasoning_effort or "",
+        first_pass_success=_parse_optional_bool(args.first_pass),
+        human_corrections=args.human_corrections,
+        related_incidents=args.incident,
+        verification_evidence=args.evidence,
+        resource_evidence=resource_evidence,
+        sampling_mode=args.sampling_mode,
+    )
+    saved = store.save_task(rec, redact=args.redact)
+    if args.json:
+        _print_json(saved)
+    else:
+        print(f"Logged task {saved['task_id']} [{saved['outcome']} / {saved['task_category']}]")
+    return 0
+
+
+def _cmd_task_list(args: argparse.Namespace) -> int:
+    store = _store_from_args(args)
+    items = store.list_tasks(outcome=args.outcome, task_category=args.category)
+    compact = [
+        {
+            "task_id": t["task_id"],
+            "timestamp": t["timestamp"],
+            "outcome": t["outcome"],
+            "first_pass_success": t.get("first_pass_success"),
+            "human_corrections": t.get("human_corrections"),
+            "task_category": t.get("task_category"),
+            "coding_agent": t.get("coding_agent"),
+            "model": t.get("model"),
+            "summary": t.get("summary"),
+        }
+        for t in items
+    ]
+    if args.json:
+        _print_json(compact)
+    else:
+        if not compact:
+            print("No tasks logged.")
+            return 0
+        for row in compact:
+            print(
+                f"{row['task_id']} | {row['outcome']} | fp={row['first_pass_success']} | "
+                f"corr={row['human_corrections']} | {row['task_category']} | {row['summary']}"
+            )
+    return 0
+
+
+def _cmd_feedback_add(args: argparse.Namespace) -> int:
+    store = _store_from_args(args)
+    rec = new_observer_feedback(
+        project_id=store.get_project_id(),
+        feedback_type=args.type,
+        summary=args.summary,
+        coding_agent=args.agent or "unknown",
+        observe_mode=store.get_observe_mode()["mode"],
+        related_incident_id=args.incident_id,
+        related_task_id=args.task_id,
+        caught_count=args.caught,
+        missed_count=args.missed,
+        noisy_count=args.noisy,
+    )
+    saved = store.save_observer_feedback(rec, redact=args.redact)
+    if args.json:
+        _print_json(saved)
+    else:
+        print(f"Recorded observer feedback {saved['feedback_id']} [{saved['feedback_type']}]")
+    return 0
+
+
+def _cmd_feedback_list(args: argparse.Namespace) -> int:
+    store = _store_from_args(args)
+    items = store.list_observer_feedback(feedback_type=args.type)
+    if args.json:
+        _print_json(items)
+    else:
+        if not items:
+            print("No observer feedback recorded.")
+            return 0
+        for row in items:
+            print(
+                f"{row['feedback_id']} | {row['feedback_type']} | "
+                f"caught={row.get('caught_count')} missed={row.get('missed_count')} noisy={row.get('noisy_count')} | {row['summary']}"
+            )
+    return 0
+
+
+def _cmd_impact(args: argparse.Namespace) -> int:
+    if args.compare_before_after:
+        store = _store_from_args(args)
+        comp = compare_before_after_improvement(store, args.compare_before_after)
+        _print_json(comp)
+        return 0
+
+    if args.repos:
+        stores = resolve_unique_stores([Path(p) for p in args.repos])
+    else:
+        stores = [_store_from_args(args)]
+
+    if args.out and not args.sanitize and not args.allow_unsanitized_out:
+        raise ValidationError(
+            "Refusing to write an unsanitized impact report to --out. "
+            "Pass --sanitize (recommended) or --allow-unsanitized-out explicitly."
+        )
+
+    report = build_impact_report(
+        stores,
+        since=args.since,
+        until=args.until,
+        days=args.days,
+        sanitize=args.sanitize,
+        redact_repo_names=args.redact_repo_names,
+    )
+
+    fmt = args.format
+    if fmt == "json":
+        text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+    elif fmt == "csv":
+        text = format_impact_csv(report)
+    else:
+        text = format_impact_markdown(report)
+
+    if args.out:
+        out_path = Path(args.out).expanduser().resolve()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(text, encoding="utf-8")
+        print(f"Exported {fmt} impact report -> {out_path}")
+    else:
+        print(text, end="")
+    return 0
+
+
+def _cmd_case_study(args: argparse.Namespace) -> int:
+    if args.out and args.no_sanitize:
+        raise ValidationError(
+            "Refusing to write an unsanitized case study to --out. Omit --no-sanitize when exporting to a file."
+        )
+    store = _store_from_args(args)
+    cs = build_case_study(
+        store,
+        args.improvement_id,
+        sanitize=not args.no_sanitize,
+        redact_repo_names=args.redact_repo_names,
+    )
+    if args.format == "json":
+        text = json.dumps(cs, indent=2, ensure_ascii=False) + "\n"
+    else:
+        text = format_case_study_markdown(cs)
+
+    if args.out:
+        out_path = Path(args.out).expanduser().resolve()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(text, encoding="utf-8")
+        print(f"Exported {args.format} case study for {args.improvement_id} -> {out_path}")
+    else:
+        print(text, end="")
     return 0
 
 
@@ -447,6 +685,7 @@ def _cmd_improve_propose(args: argparse.Namespace) -> int:
         baseline_evidence=args.baseline,
         intervention=args.intervention,
         expected_outcome=args.expected_outcome,
+        success_criteria=args.success_criteria or "",
         verification_procedure=args.verify,
         rollback_criteria=args.rollback,
         existing_relevant_capabilities=args.existing_capability,
@@ -458,9 +697,19 @@ def _cmd_improve_propose(args: argparse.Namespace) -> int:
         harness_engineering_concepts=args.concept,
         target_concerns=args.concern,
         target_failure_modes=args.failure_mode,
+        prior_experience_refs=args.prior_experience,
+        diagnosis_confidence=args.diagnosis_confidence,
+        time_horizon=args.time_horizon,
+        provider_scope=args.provider_scope,
+        applicable_providers=args.provider,
+        provider_compatibility_note=args.provider_note or "",
+        applicability_conditions=args.applicability,
     )
+    existing_improvements = store.list_improvements()
     saved = store.save_improvement(rec, redact=args.redact)
-    warnings = evaluate_proposal_proportion(saved, store.list_incidents())
+    warnings = evaluate_proposal_proportion(
+        saved, store.list_incidents(), historical_improvements=existing_improvements
+    )
     if args.json:
         _print_json({"saved": saved, "proportion_warnings": warnings})
     else:
@@ -474,8 +723,9 @@ def _cmd_improve_decide(args: argparse.Namespace) -> int:
     store = _store_from_args(args)
 
     def _mutate(rec: dict) -> None:
+        now = utc_now_iso()
         rec["human_decision"]["decision"] = args.decision
-        rec["human_decision"]["decided_at"] = utc_now_iso()
+        rec["human_decision"]["decided_at"] = now
         rec["human_decision"]["rationale"] = (args.rationale or "").strip()
         if args.decision == "approved":
             rec["status"] = "approved"
@@ -483,6 +733,7 @@ def _cmd_improve_decide(args: argparse.Namespace) -> int:
             rec["status"] = "deferred"
         elif args.decision == "rejected":
             rec["status"] = "rejected"
+        append_status_history(rec, rec["status"], note=rec["human_decision"]["rationale"], timestamp=now)
 
     updated = store.update_improvement(args.improvement_id, _mutate)
     if args.json:
@@ -496,10 +747,14 @@ def _cmd_improve_implemented(args: argparse.Namespace) -> int:
     store = _store_from_args(args)
 
     def _mutate(rec: dict) -> None:
+        now = utc_now_iso()
         rec["status"] = "implemented"
-        rec["implemented_at"] = utc_now_iso()
+        rec["implemented_at"] = now
+        rec["implemented_repo_revision"] = get_repo_revision(store.project_root)
+        rec["implemented_harness_revision"] = get_harness_revision(store.project_root)
         if args.note:
-            rec["validation"]["remaining_limitations"] = args.note.strip()
+            rec["implementation_note"] = args.note.strip()
+        append_status_history(rec, "implemented", note=(args.note or "").strip(), timestamp=now)
 
     updated = store.update_improvement(args.improvement_id, _mutate)
     if args.json:
@@ -513,14 +768,16 @@ def _cmd_improve_verify_regression(args: argparse.Namespace) -> int:
     store = _store_from_args(args)
 
     def _mutate(rec: dict) -> None:
+        now = utc_now_iso()
         rec["status"] = "regression_verified"
-        rec["validation"]["regression_verified_at"] = utc_now_iso()
+        rec["validation"]["regression_verified_at"] = now
         for ev in args.evidence:
             if ev not in rec["validation"]["regression_evidence"]:
                 rec["validation"]["regression_evidence"].append(ev)
         rec["validation"]["actual_results"] = args.results.strip()
         if args.limitations:
             rec["validation"]["remaining_limitations"] = args.limitations.strip()
+        append_status_history(rec, "regression_verified", note=args.results.strip(), timestamp=now)
 
     updated = store.update_improvement(args.improvement_id, _mutate, redact=args.redact)
     if args.json:
@@ -535,21 +792,51 @@ def _cmd_improve_verify_regression(args: argparse.Namespace) -> int:
 
 def _cmd_improve_observe(args: argparse.Namespace) -> int:
     store = _store_from_args(args)
+    verdict = args.verdict
 
     def _mutate(rec: dict) -> None:
-        rec["status"] = "observed_effective"
-        rec["validation"]["real_world_observed_at"] = utc_now_iso()
+        now = utc_now_iso()
+        rec["validation"]["real_world_observed_at"] = now
+        rec["validation"]["effectiveness_verdict"] = verdict
         for obs in args.observation:
             if obs not in rec["validation"]["real_world_observations"]:
                 rec["validation"]["real_world_observations"].append(obs)
+        if args.cost_impact:
+            rec["validation"]["observed_cost_impact"] = args.cost_impact
+        if args.cost_note:
+            rec["validation"]["cost_impact_note"] = args.cost_note.strip()
         if args.limitations:
             rec["validation"]["remaining_limitations"] = args.limitations.strip()
+
+        if verdict == "effective":
+            rec["status"] = "observed_effective"
+            append_status_history(rec, "observed_effective", note=args.observation[0], timestamp=now)
+        elif verdict == "partially_effective":
+            rec["status"] = "partially_effective"
+            append_status_history(rec, "partially_effective", note=args.observation[0], timestamp=now)
+        elif verdict == "ineffective":
+            rec["status"] = "ineffective"
+            append_status_history(rec, "ineffective", note=args.observation[0], timestamp=now)
+        elif verdict == "harmful":
+            rec["status"] = "harmful"
+            append_status_history(rec, "harmful", note=args.observation[0], timestamp=now)
+        elif verdict == "adapted":
+            rec["status"] = "adapted"
+            append_status_history(rec, "adapted", note=args.observation[0], timestamp=now)
+        elif verdict == "removed":
+            rec["status"] = "removed"
+            rec["removed_at"] = now
+            append_status_history(rec, "removed", note=args.observation[0], timestamp=now)
+        # continue_observing / insufficient_evidence intentionally preserves current status without premature promotion
 
     updated = store.update_improvement(args.improvement_id, _mutate, redact=args.redact)
     if args.json:
         _print_json(updated)
     else:
-        print(f"Recorded real-world effectiveness observation for {updated['improvement_id']}.")
+        print(
+            f"Recorded real-world observation for {updated['improvement_id']} "
+            f"(verdict={verdict}, status={updated['status']})."
+        )
     return 0
 
 
@@ -557,8 +844,16 @@ def _cmd_improve_rollback(args: argparse.Namespace) -> int:
     store = _store_from_args(args)
 
     def _mutate(rec: dict) -> None:
+        now = utc_now_iso()
+        reason = args.reason.strip()
         rec["status"] = "rolled_back"
-        rec["validation"]["remaining_limitations"] = f"Rolled back: {args.reason.strip()}"
+        rec["rolled_back_at"] = now
+        rec["validation"]["effectiveness_verdict"] = "rolled_back"
+        rec["validation"]["rollback_reason"] = reason
+        prev_lim = str(rec["validation"].get("remaining_limitations", "")).strip()
+        rb_note = f"Rolled back: {reason}"
+        rec["validation"]["remaining_limitations"] = f"{prev_lim} | {rb_note}".strip(" |") if prev_lim else rb_note
+        append_status_history(rec, "rolled_back", note=reason, timestamp=now)
 
     updated = store.update_improvement(args.improvement_id, _mutate)
     if args.json:
@@ -793,13 +1088,47 @@ def _cmd_taxonomy(args: argparse.Namespace) -> int:
         section = "failure_modes"
     elif args.degradation:
         section = "degradation"
+    elif args.interventions:
+        section = "interventions"
     else:
         section = "summary"
 
     if args.json:
-        _print_json(get_taxonomy_snapshot(section=section, concern_filter=args.concern))
+        _print_json(
+            get_taxonomy_snapshot(
+                section=section,
+                concern_filter=args.concern,
+                family_filter=args.family,
+            )
+        )
     else:
-        print(format_taxonomy_markdown(section=section, concern_filter=args.concern), end="")
+        print(
+            format_taxonomy_markdown(
+                section=section,
+                concern_filter=args.concern,
+                family_filter=args.family,
+            ),
+            end="",
+        )
+    return 0
+
+
+def _cmd_recall(args: argparse.Namespace) -> int:
+    store = _store_from_args(args)
+    recall = build_historical_recall(
+        store,
+        concern=args.concern,
+        failure_mode=args.failure_mode,
+        component=args.component,
+        intervention_type=args.intervention_type,
+        outcome_group=args.outcome_group,
+        query=args.query,
+        limit=args.limit,
+    )
+    if args.json:
+        _print_json(recall)
+    else:
+        print(format_historical_recall_markdown(recall), end="")
     return 0
 
 
@@ -945,6 +1274,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_cap.add_argument("--root-cause", help="Verified root cause statement (ONLY when --root-cause-status=verified)")
     sp_cap.add_argument("--root-cause-evidence", action="append", help="Verification evidence for confirmed root cause")
     sp_cap.add_argument("--related", action="append", help="Related incident ID (repeatable)")
+    sp_cap.add_argument("--task-id", help="Optional linked task ID (TSK-...)")
     sp_cap.add_argument("--concept", action="append", help="Relevant Harness Engineering concept (repeatable)")
     # Optional AI Resource Management evidence flags
     sp_cap.add_argument("--model", help="Model used (e.g. claude-sonnet-4-6, gpt-5)")
@@ -1062,11 +1392,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp_ip.add_argument("--root")
     sp_ip.add_argument("--incidents", nargs="+", required=True, help="Motivating incident IDs")
     sp_ip.add_argument("--outcome", required=True, choices=IMPROVEMENT_OUTCOME_TYPES)
-    sp_ip.add_argument("--intervention-type", required=True, choices=IMPROVEMENT_INTERVENTION_TYPES)
+    sp_ip.add_argument(
+        "--intervention-type",
+        required=True,
+        help="Intervention mechanism ID (predefined or extensible 'custom:<slug>'; see `hil taxonomy --interventions`)",
+    )
     sp_ip.add_argument("--problem", required=True)
     sp_ip.add_argument("--baseline", action="append", required=True)
     sp_ip.add_argument("--intervention", required=True)
     sp_ip.add_argument("--expected-outcome", required=True)
+    sp_ip.add_argument("--success-criteria", help="Pre-implementation success criteria for real-world evaluation")
     sp_ip.add_argument("--verify", required=True, help="Verification procedure")
     sp_ip.add_argument("--rollback", required=True, help="Rollback or removal criteria")
     sp_ip.add_argument("--existing-capability", action="append")
@@ -1078,6 +1413,33 @@ def build_parser() -> argparse.ArgumentParser:
     sp_ip.add_argument("--concept", action="append")
     sp_ip.add_argument("--concern", action="append", help="Target taxonomy concern ID (repeatable)")
     sp_ip.add_argument("--failure-mode", action="append", help="Target taxonomy failure mode ID (repeatable)")
+    sp_ip.add_argument(
+        "--prior-experience",
+        action="append",
+        help="Referenced historical IMP-*/LES-* ID considered or reused (repeatable; supports Level D learning)",
+    )
+    sp_ip.add_argument(
+        "--diagnosis-confidence",
+        choices=DIAGNOSIS_CONFIDENCE_LEVELS,
+        help="Confidence level in the current root-cause diagnosis (low/medium/high/unknown)",
+    )
+    sp_ip.add_argument(
+        "--time-horizon",
+        choices=TIME_HORIZONS,
+        help="Intervention horizon (immediate_remediation/preventive_improvement/long_term_capability/investigation_or_noop)",
+    )
+    sp_ip.add_argument(
+        "--provider-scope",
+        choices=PROVIDER_SCOPES,
+        help="Whether the intervention is portable across agents or provider_specific",
+    )
+    sp_ip.add_argument("--provider", action="append", help="Applicable coding agent provider (repeatable)")
+    sp_ip.add_argument("--provider-note", help="Provider compatibility limitations or untested-provider note")
+    sp_ip.add_argument(
+        "--applicability",
+        action="append",
+        help="Condition under which this intervention remains valid (repeatable; supports staleness review)",
+    )
     sp_ip.add_argument("--redact", action="store_true")
     sp_ip.add_argument("--json", action="store_true")
     sp_ip.set_defaults(func=_cmd_improve_propose)
@@ -1107,10 +1469,22 @@ def build_parser() -> argparse.ArgumentParser:
     sp_iv.add_argument("--json", action="store_true")
     sp_iv.set_defaults(func=_cmd_improve_verify_regression)
 
-    sp_io = imp_sub.add_parser("observe", help="Record real-world effectiveness observation")
+    sp_io = imp_sub.add_parser("observe", help="Record real-world effectiveness observation & verdict")
     sp_io.add_argument("improvement_id")
     sp_io.add_argument("--root")
     sp_io.add_argument("--observation", action="append", required=True)
+    sp_io.add_argument(
+        "--verdict",
+        default="effective",
+        choices=[v for v in EFFECTIVENESS_VERDICTS if v not in ("pending", "rolled_back")],
+        help="Real-world evaluation verdict (default: effective; use continue_observing/insufficient_evidence/ineffective/adapted/removed when appropriate)",
+    )
+    sp_io.add_argument(
+        "--cost-impact",
+        choices=COST_IMPACTS,
+        help="Observed ongoing resource/latency/maintenance cost impact",
+    )
+    sp_io.add_argument("--cost-note", help="Details on observed resource or maintenance cost trade-offs")
     sp_io.add_argument("--limitations")
     sp_io.add_argument("--redact", action="store_true")
     sp_io.add_argument("--json", action="store_true")
@@ -1219,14 +1593,37 @@ def build_parser() -> argparse.ArgumentParser:
     sp_iupd.set_defaults(func=_cmd_inventory_update)
 
     # taxonomy (progressive on-demand reference lookup)
-    sp_tax = sub.add_parser("taxonomy", help="Inspect the extensible Concern & Failure-Mode Taxonomy progressively")
+    sp_tax = sub.add_parser("taxonomy", help="Inspect the extensible Concern, Failure-Mode & Intervention Taxonomy progressively")
     sp_tax.add_argument("--concerns", action="store_true", help="List concern domains and IDs")
     sp_tax.add_argument("--failure-modes", action="store_true", help="List failure modes (optionally filtered by --concern)")
     sp_tax.add_argument("--concern", help="Filter failure modes by concern ID")
     sp_tax.add_argument("--degradation", action="store_true", help="Show observable degradation signals, alternative explanations, and manual-only interventions")
+    sp_tax.add_argument("--interventions", action="store_true", help="List intervention mechanism families and decision guidance (when to use vs avoid)")
+    sp_tax.add_argument("--family", help="Filter intervention mechanisms by family ID")
     sp_tax.add_argument("--all", action="store_true", help="Show complete taxonomy")
     sp_tax.add_argument("--json", action="store_true")
     sp_tax.set_defaults(func=_cmd_taxonomy)
+
+    # recall (progressive read-only historical intervention & lesson retrieval)
+    sp_rec = sub.add_parser(
+        "recall",
+        help="Progressively retrieve relevant historical interventions & lessons with freshness status (read-only)",
+    )
+    sp_rec.add_argument("--root", help="Project root directory")
+    sp_rec.add_argument("--concern", help="Filter by taxonomy concern ID")
+    sp_rec.add_argument("--failure-mode", help="Filter by taxonomy failure mode ID")
+    sp_rec.add_argument("--component", help="Filter by affected file/module substring")
+    sp_rec.add_argument("--intervention-type", help="Filter by intervention mechanism ID")
+    sp_rec.add_argument(
+        "--outcome-group",
+        default="all",
+        choices=("all", "effective", "unsuccessful"),
+        help="Filter by effective vs unsuccessful/reverted historical outcomes",
+    )
+    sp_rec.add_argument("--query", help="Optional keyword query across problem/intervention text")
+    sp_rec.add_argument("--limit", type=int, default=15, help="Maximum matching records to return")
+    sp_rec.add_argument("--json", action="store_true")
+    sp_rec.set_defaults(func=_cmd_recall)
 
     # mode (per-project Ponytail-style observe mode toggle: on/auto | manual | off | status)
     sp_mode = sub.add_parser("mode", help="Get or set project-scoped observe mode (status, on/auto, manual, off)")
@@ -1250,8 +1647,97 @@ def build_parser() -> argparse.ArgumentParser:
     # metrics (read-only repo harness & HIL self-evaluation metrics; 0 LLM calls)
     sp_met = sub.add_parser("metrics", help="Evaluate repo harness improvement and HIL self-effectiveness (0 LLM calls)")
     sp_met.add_argument("--root", help="Project root directory")
+    sp_met.add_argument("--since", help="Filter records from date/timestamp (YYYY-MM-DD or ISO-8601 UTC)")
+    sp_met.add_argument("--until", help="Filter records up to date/timestamp (YYYY-MM-DD or ISO-8601 UTC)")
+    sp_met.add_argument("--days", type=int, help="Relative rolling window in days (e.g. 7, 30, 90)")
     sp_met.add_argument("--json", action="store_true")
     sp_met.set_defaults(func=_cmd_metrics)
+
+    # task (lightweight task outcome denominator records)
+    sp_tsk = sub.add_parser("task", help="Log or list lightweight task outcome records (denominator for rate metrics)")
+    tsk_sub = sp_tsk.add_subparsers(dest="task_cmd", required=True)
+
+    sp_tl = tsk_sub.add_parser("log", help="Log a task outcome (clean, rework, failed, abandoned, interrupted, or unknown)")
+    sp_tl.add_argument("--root")
+    sp_tl.add_argument("--summary", required=True, help="Concise 1-line engineering task summary")
+    sp_tl.add_argument("--outcome", default="unknown", choices=TASK_OUTCOMES)
+    sp_tl.add_argument("--agent", default="unknown", help="Coding agent used (e.g. claude-code, codex, gemini)")
+    sp_tl.add_argument("--category", default="unknown", choices=TASK_CATEGORIES)
+    sp_tl.add_argument("--complexity", default="unknown", choices=TASK_COMPLEXITIES)
+    sp_tl.add_argument("--model", help="Model used (leave omitted if unknown)")
+    sp_tl.add_argument("--reasoning-effort", help="Reasoning effort level if known")
+    sp_tl.add_argument("--first-pass", choices=("true", "false"), help="Whether task succeeded on first pass")
+    sp_tl.add_argument("--human-corrections", type=int, help="Count of human corrections required (omit if unknown)")
+    sp_tl.add_argument("--incident", action="append", help="Linked incident ID (repeatable)")
+    sp_tl.add_argument("--evidence", action="append", help="Compact verification evidence reference (repeatable)")
+    sp_tl.add_argument("--sampling-mode", default="routine", choices=TASK_SAMPLING_MODES)
+    sp_tl.add_argument("--measured-input-tokens", type=int)
+    sp_tl.add_argument("--measured-output-tokens", type=int)
+    sp_tl.add_argument("--measured-total-tokens", type=int)
+    sp_tl.add_argument("--measured-source", help="Source of measured tokens (required if measured tokens given)")
+    sp_tl.add_argument("--estimated-total-tokens", type=int)
+    sp_tl.add_argument("--estimated-basis", help="Basis for estimated token figure")
+    sp_tl.add_argument("--observed-quota", help="User-reported subscription quota observation")
+    sp_tl.add_argument("--duration-seconds", type=float)
+    sp_tl.add_argument("--redact", action="store_true")
+    sp_tl.add_argument("--json", action="store_true")
+    sp_tl.set_defaults(func=_cmd_task_log)
+
+    sp_tls = tsk_sub.add_parser("list", help="List logged task outcome records")
+    sp_tls.add_argument("--root")
+    sp_tls.add_argument("--outcome", choices=TASK_OUTCOMES)
+    sp_tls.add_argument("--category", choices=TASK_CATEGORIES)
+    sp_tls.add_argument("--json", action="store_true")
+    sp_tls.set_defaults(func=_cmd_task_list)
+
+    # feedback (independent observer quality signals: missed incidents, false positives, spot checks)
+    sp_fb = sub.add_parser("feedback", help="Record or list independent observer feedback (missed incidents, spot checks)")
+    fb_sub = sp_fb.add_subparsers(dest="feedback_cmd", required=True)
+
+    sp_fba = fb_sub.add_parser("add", help="Record a missed incident, false positive, or session spot-check tally")
+    sp_fba.add_argument("--root")
+    sp_fba.add_argument("--type", required=True, choices=OBSERVER_FEEDBACK_TYPES)
+    sp_fba.add_argument("--summary", required=True)
+    sp_fba.add_argument("--agent", default="unknown")
+    sp_fba.add_argument("--incident-id", help="Optional related INC-* ID")
+    sp_fba.add_argument("--task-id", help="Optional related TSK-* ID")
+    sp_fba.add_argument("--caught", type=int, help="Caught count (for session_spot_check)")
+    sp_fba.add_argument("--missed", type=int, help="Missed count")
+    sp_fba.add_argument("--noisy", type=int, help="Noisy/false-positive count")
+    sp_fba.add_argument("--redact", action="store_true")
+    sp_fba.add_argument("--json", action="store_true")
+    sp_fba.set_defaults(func=_cmd_feedback_add)
+
+    sp_fbl = fb_sub.add_parser("list", help="List observer feedback records")
+    sp_fbl.add_argument("--root")
+    sp_fbl.add_argument("--type", choices=OBSERVER_FEEDBACK_TYPES)
+    sp_fbl.add_argument("--json", action="store_true")
+    sp_fbl.set_defaults(func=_cmd_feedback_list)
+
+    # impact (period-based single- or multi-repo read-only Product Impact & Evidence Report)
+    sp_impact = sub.add_parser("impact", help="Generate period-based, evidence-backed HIL impact report (MD/JSON/CSV)")
+    sp_impact.add_argument("--root", help="Single project root directory")
+    sp_impact.add_argument("--repos", nargs="+", help="Explicit list of authorized repository paths for read-only aggregation")
+    sp_impact.add_argument("--since", help="Period start (YYYY-MM-DD or ISO-8601 UTC)")
+    sp_impact.add_argument("--until", help="Period end (YYYY-MM-DD or ISO-8601 UTC)")
+    sp_impact.add_argument("--days", type=int, help="Rolling window in days (e.g. 7, 30, 90)")
+    sp_impact.add_argument("--compare-before-after", help="Compare metrics before vs after a specific IMP-* ID")
+    sp_impact.add_argument("--format", default="markdown", choices=("markdown", "json", "csv"))
+    sp_impact.add_argument("--sanitize", action="store_true", help="Redact secrets and absolute paths")
+    sp_impact.add_argument("--redact-repo-names", action="store_true", help="Also anonymize repository names (with --sanitize)")
+    sp_impact.add_argument("--out", help="Write exported report to file path (requires --sanitize by default)")
+    sp_impact.add_argument("--allow-unsanitized-out", action="store_true", help="Explicitly allow writing unsanitized report to --out")
+    sp_impact.set_defaults(func=_cmd_impact)
+
+    # case-study (structured 13-part engineering case study for any improvement, including unsuccessful ones)
+    sp_cs = sub.add_parser("case-study", help="Generate structured engineering case study for an improvement")
+    sp_cs.add_argument("improvement_id")
+    sp_cs.add_argument("--root")
+    sp_cs.add_argument("--format", default="markdown", choices=("markdown", "json"))
+    sp_cs.add_argument("--no-sanitize", action="store_true", help="Keep project identifiers and paths (blocked with --out)")
+    sp_cs.add_argument("--redact-repo-names", action="store_true", help="Anonymize repository name in sanitized output")
+    sp_cs.add_argument("--out", help="Write sanitized case study to file path")
+    sp_cs.set_defaults(func=_cmd_case_study)
 
     return p
 

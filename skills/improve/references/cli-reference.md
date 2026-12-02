@@ -114,11 +114,17 @@ hil inventory update CAP-tool-1234abcd --exec-status verified_passing --add-conc
 ## Progressive Taxonomy Lookup & Agent Degradation Capture
 
 ```bash
-# Load only the taxonomy slice needed on demand (zero startup overhead)
+# Progressive taxonomy lookup (zero startup overhead)
 hil taxonomy
 hil taxonomy --concerns
 hil taxonomy --failure-modes --concern context_management
 hil taxonomy --degradation
+hil taxonomy --interventions [--family verification_and_feedback]
+
+# Selective progressive retrieval of historical interventions & lessons (with freshness status)
+hil recall --concern verification_and_evaluation_integrity
+hil recall --failure-mode architectural_or_convention_erosion --outcome-group unsuccessful
+hil recall --component src/api/auth.py --query "middleware"
 
 # Capture an agent performance degradation incident (facts separate from root causes; manual proposals only)
 hil capture \
@@ -174,5 +180,6 @@ hil capture \
 - `--concern` / `--failure-mode`: repeatable; see `hil taxonomy --concerns` / `hil taxonomy --failure-modes` (plus `unclassified`, `unknown`, `custom:<slug>`)
 - `--degradation-behavior`: `repeatedly_ignoring_requirements`, `losing_original_objective`, `repeating_unsuccessful_approaches`, `increasingly_inconsistent_decisions`, `repair_induced_regressions`, `claiming_completion_without_verification`, `excessive_complexity_without_progress`, `post_compaction_information_loss`, `other_observable_degradation`
 - `--candidate-intervention`: `checkpointing`, `context_refresh`, `fresh_session`, `strategy_change`, `independent_verification`, `model_escalation`, `none` *(manual proposals only in MVP)*
-- `--outcome`: `fix_defect_only`, `improve_existing_capability`, `add_new_capability`, `remove_ineffective_capability`, `experiment_first`, `defer`, `reject`
-- `--intervention-type`: `clarify_requirements`, `improve_documentation`, `regression_test`, `project_cli_tool`, `improve_error_messages`, `executable_architecture_constraint`, `improve_existing_skill`, `remove_conflicting_instructions`, `improve_context_discovery`, `reusable_workflow`, `approval_or_permission_boundary`, `dev_environment_setup`, `remove_harness_complexity`, `targeted_verification_workflow`, `context_or_skill_pruning`, `retry_or_stopping_guardrail`, `checkpoint_or_handoff_workflow`, `context_refresh_workflow`, `fresh_session_protocol`, `strategy_change_guardrail`, `independent_verification_gate`, `model_escalation_guidance`, `model_or_effort_guidance`, `none`, `other`
+- `--outcome`: `fix_defect_only`, `improve_existing_capability`, `add_new_capability`, `replace_capability`, `consolidate_or_simplify`, `remove_ineffective_capability`, `experiment_first`, `gather_more_evidence`, `defer`, `reject`
+- `--intervention-type`: `clarify_requirements`, `improve_documentation`, `knowledge_or_decision_record`, `stale_knowledge_cleanup`, `regression_test`, `project_cli_tool`, `runtime_diagnostic_or_inspection_tool`, `improve_error_messages`, `executable_architecture_constraint`, `provider_hook_or_scoped_rule`, `software_architecture_improvement`, `improve_existing_skill`, `consolidate_or_simplify_capabilities`, `remove_conflicting_instructions`, `improve_context_discovery`, `reusable_workflow`, `approval_or_permission_boundary`, `dev_environment_setup`, `remove_harness_complexity`, `targeted_verification_workflow`, `context_or_skill_pruning`, `retry_or_stopping_guardrail`, `checkpoint_or_handoff_workflow`, `context_refresh_workflow`, `fresh_session_protocol`, `strategy_change_guardrail`, `independent_verification_gate`, `model_escalation_guidance`, `model_or_effort_guidance`, `targeted_investigation`, `none`, `other`, or extensible `custom:<slug>`
+- `--verdict` (`hil improve observe`): `effective`, `partially_effective`, `ineffective`, `harmful`, `continue_observing`, `insufficient_evidence`, `adapted`, `removed`

@@ -22,15 +22,19 @@ Inspect the **active repository's** `.harness-loop/` incident history alongside 
 1. Run the deterministic pre-audit in the active workspace (0 extra model calls):
    ```bash
    "${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" audit
-   # Optional: inspect repo improvement & HIL self-effectiveness metrics
+   # Optional: inspect repo improvement, experience utilization & HIL self-effectiveness metrics
    "${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" metrics
+   # Optional: selectively retrieve relevant historical interventions & lessons (with freshness status)
+   "${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" recall --concern <concern_id>
    ```
    *(Use `hil audit` if `CLAUDE_PLUGIN_ROOT` is unset and `hil` is on PATH.)*
-2. Read `references/audit-policy.md` before forming recommendations.
+2. Read `references/audit-policy.md` before forming recommendations (and query `hil taxonomy --interventions [--family <id>]` on demand for mechanism trade-offs and backfire risks).
 3. Inspect:
-   - `recurring_patterns` (`>= 2` incidents sharing a failure mode, concern, gap, category, or component) vs isolated 1-off defects.
+   - `recurring_patterns` (`>= 2` incidents sharing a failure mode, concern, gap, category, or component) vs isolated 1-off defects (note: severe high/critical security or data-loss risks justify immediate containment without waiting for recurrence).
    - `taxonomy_summary` (multi-label concerns/failure modes, `unclassified_or_uncertain_incidents` — never force premature categories — and `degradation_observations` showing whether non-model alternative explanations were checked).
    - `inventory_summary` (persisted `CAP-*` baseline, `concern_coverage`, stale/unverified capabilities) AND live `existing_harness` inventory.
+   - `historical_experience` & `improvements.unsuccessful_or_reverted` (check both effective AND previously ineffective/harmful/rolled-back interventions + freshness flags before recommending; never repeat a failed approach without new justification, and never blindly reuse stale history).
+   - `cumulative_complexity_signals` (check whether simplification, consolidation, or removal beats adding another capability).
    - Classify each incident's harness relationship using the inventory before proposing anything new:
      1. Missing capability
      2. Existing capability that was **not discovered**
@@ -38,23 +42,22 @@ Inspect the **active repository's** `.harness-loop/` incident history alongside 
      4. Existing capability **used incorrectly**
      5. Existing capability that was **ineffective**
      6. **Conflicting** capabilities
-     7. Problem **unrelated to the development harness**
-   - `unresolved_hypotheses` (do not propose permanent complexity on top of unverified guesses).
-   - `improvements` (pending decisions, unverified implementations, anti-bloat warnings).
+     7. Problem **unrelated to the development harness** (or rooted in **software architecture** rather than the AI harness)
+   - `unresolved_hypotheses` (do not propose permanent complexity on top of unverified guesses; recommend `gather_more_evidence` / `targeted_investigation` when diagnosis confidence is low).
+   - `improvements` (pending decisions, unverified implementations, anti-bloat & historical-learning warnings).
    - **Never** treat an empty inventory category as an automatic backlog of missing capabilities.
 4. Load specific details only where needed:
    ```bash
-   "${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" show <INC-ID>
+   "${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" show <INC-ID-or-IMP-ID>
    ```
-5. For every significant finding, report concisely:
-   - Observed problem & supporting `INC-*` IDs
-   - Existing relevant capabilities in this repo
-   - Verified root cause OR current hypothesis + remaining uncertainty
-   - Impact & recurrence
-   - Proposed smallest effective intervention + simpler alternatives + estimated cost
-   - Verification method & rollback criteria + priority
+5. For every significant finding, report concisely (proportionate to risk/complexity):
+   - Observed problem, supporting `INC-*` IDs & diagnosis confidence (explicitly separating known facts, assumptions, and what would disprove the diagnosis)
+   - Existing relevant capabilities & relevant historical interventions (`IMP-*` / `LES-*`, including prior failures & freshness)
+   - Time horizon (`immediate_remediation` vs `preventive_improvement` vs `long_term_capability` vs `investigation_or_noop`)
+   - Recommended smallest effective mechanism (including consolidation/removal/architecture improvement/no-change where appropriate) + simpler alternatives + provider compatibility notes + lifecycle cost/risks
+   - Pre-defined success criteria, verification method, rollback/reconsideration criteria & priority
 6. Ask the user which findings (if any) they want to record as proposals via `/harness-improvement-loop:improve`.
 
 ## Level 3 Reference (Load Only When Needed)
 
-- Seven-question gate, smallest-intervention ladder & anti-bloat rules: `references/audit-policy.md`
+- Decision quality gate, intervention selection, enforcement spectrum, historical learning & anti-bloat rules: `references/audit-policy.md`

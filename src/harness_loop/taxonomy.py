@@ -461,6 +461,355 @@ CAPABILITY_CATEGORY_CONCERNS: Dict[str, Tuple[str, ...]] = {
     "resource_management": ("resource_and_model_efficiency", "context_management"),
 }
 
+# Extensible Intervention Mechanism Families (13 orthogonal families + custom:<slug> support).
+# Progressively loaded via `hil taxonomy --interventions [--family <id>]` (zero startup overhead).
+INTERVENTION_FAMILIES: Tuple[Dict[str, Any], ...] = (
+    {
+        "id": "context_engineering",
+        "label": "Context Engineering",
+        "summary": "Improve attention signal-to-noise via context reduction, progressive disclosure, discovery routing, and pruning.",
+        "enforcement_level": "advisory_to_affordance",
+        "typical_types": ["improve_context_discovery", "context_or_skill_pruning", "context_refresh_workflow"],
+    },
+    {
+        "id": "knowledge_and_memory",
+        "label": "Knowledge & Institutional Memory",
+        "summary": "Preserve inspectable, provenance-backed project decisions and remove stale or poisoned knowledge.",
+        "enforcement_level": "advisory",
+        "typical_types": ["knowledge_or_decision_record", "stale_knowledge_cleanup", "improve_documentation"],
+    },
+    {
+        "id": "instructions_and_guidance",
+        "label": "Instructions & Behavioral Guidance",
+        "summary": "Minimal, scoped, conflict-free behavioral guidance; prefer pruning or scoping over always-loaded prose inflation.",
+        "enforcement_level": "advisory",
+        "typical_types": ["remove_conflicting_instructions", "provider_hook_or_scoped_rule", "clarify_requirements"],
+    },
+    {
+        "id": "skills_and_workflows",
+        "label": "Skills & Workflow Engineering",
+        "summary": "Improve, consolidate, simplify, or introduce on-demand task workflows with explicit activation discipline.",
+        "enforcement_level": "workflow",
+        "typical_types": ["improve_existing_skill", "reusable_workflow", "consolidate_or_simplify_capabilities"],
+    },
+    {
+        "id": "tools_and_environment",
+        "label": "Tools, ACI & Environment Engineering",
+        "summary": "Provide deterministic CLIs, fixtures, machine-readable outputs, and actionable error messages reducing reasoning burden.",
+        "enforcement_level": "affordance",
+        "typical_types": ["project_cli_tool", "improve_error_messages", "dev_environment_setup"],
+    },
+    {
+        "id": "constraints_and_guardrails",
+        "label": "Constraints & Deterministic Guardrails",
+        "summary": "Enforce critical invariants mechanically via linters, type/schema checks, architecture fitness tests, permissions, or hooks.",
+        "enforcement_level": "deterministic",
+        "typical_types": ["executable_architecture_constraint", "approval_or_permission_boundary", "provider_hook_or_scoped_rule"],
+    },
+    {
+        "id": "verification_and_feedback",
+        "label": "Verification & Feedback Engineering",
+        "summary": "Close verification blind spots with targeted, fast, tamper-resistant tests and independent checks.",
+        "enforcement_level": "feedback_to_deterministic",
+        "typical_types": ["regression_test", "targeted_verification_workflow", "independent_verification_gate"],
+    },
+    {
+        "id": "agent_health_and_recovery",
+        "label": "Agent Health & Session Recovery",
+        "summary": "Recover from observable behavioral degradation via checkpoints, handoffs, fresh sessions, and stopping rules (manual-only in MVP).",
+        "enforcement_level": "workflow",
+        "typical_types": ["checkpoint_or_handoff_workflow", "fresh_session_protocol", "retry_or_stopping_guardrail", "strategy_change_guardrail"],
+    },
+    {
+        "id": "resource_and_model_management",
+        "label": "Resource & Model Management",
+        "summary": "Eliminate waste first (context/skill pruning, targeted checks) before adjusting model or reasoning effort.",
+        "enforcement_level": "advisory_to_workflow",
+        "typical_types": ["context_or_skill_pruning", "targeted_verification_workflow", "model_or_effort_guidance", "model_escalation_guidance"],
+    },
+    {
+        "id": "observability_and_diagnostics",
+        "label": "Observability & Diagnostics",
+        "summary": "Provide compact runtime inspection, reproduction scripts, and structured error diagnostics to eliminate blind guesswork.",
+        "enforcement_level": "affordance_to_feedback",
+        "typical_types": ["runtime_diagnostic_or_inspection_tool", "improve_error_messages", "targeted_investigation"],
+    },
+    {
+        "id": "software_architecture_and_design",
+        "label": "Software Architecture & Codebase Design",
+        "summary": "Refactor ambiguous boundaries, interfaces, or coupling in the software itself when architecture is the root cause.",
+        "enforcement_level": "elimination_by_design",
+        "typical_types": ["software_architecture_improvement"],
+    },
+    {
+        "id": "human_collaboration",
+        "label": "Human Collaboration & Specifications",
+        "summary": "Clarify acceptance criteria, approval boundaries, escalation policies, and reviewability without unnecessary interruptions.",
+        "enforcement_level": "advisory_to_workflow",
+        "typical_types": ["clarify_requirements", "approval_or_permission_boundary"],
+    },
+    {
+        "id": "capability_lifecycle",
+        "label": "Capability Lifecycle & Simplification",
+        "summary": "Consolidate, simplify, disable, remove, roll back, investigate further, or deliberately make no change.",
+        "enforcement_level": "governance",
+        "typical_types": ["consolidate_or_simplify_capabilities", "remove_harness_complexity", "targeted_investigation", "none"],
+    },
+)
+
+INTERVENTION_FAMILY_IDS: Tuple[str, ...] = tuple(f["id"] for f in INTERVENTION_FAMILIES)
+INTERVENTION_FAMILY_BY_ID: Dict[str, Dict[str, Any]] = {f["id"]: f for f in INTERVENTION_FAMILIES}
+
+# Compact, decision-oriented Intervention Mechanism Knowledge Catalog (when to use vs when to avoid).
+INTERVENTION_MECHANISMS: Tuple[Dict[str, Any], ...] = (
+    {
+        "id": "improve_context_discovery",
+        "family": "context_engineering",
+        "enforcement": "affordance",
+        "evidence_basis": "production_and_empirical",
+        "use_when": "Existing tests, tools, or docs work well but agents repeatedly fail to find or invoke them.",
+        "avoid_when": "The underlying tool is broken or produces misleading signals; fixing discovery will amplify bad feedback.",
+        "backfire_risk": "Turning discovery pointers into a long prose manual inflates always-loaded context (>20% cost overhead; ETH Zurich 2026).",
+        "cost_profile": "low_impl_low_ongoing",
+        "reversibility": "high",
+        "provider_compatibility": "portable",
+    },
+    {
+        "id": "context_or_skill_pruning",
+        "family": "context_engineering",
+        "enforcement": "governance",
+        "evidence_basis": "empirical_and_case_study",
+        "use_when": "Always-loaded instructions, overlapping skills, or verbose tool schemas dilute attention or inflate usage (cf. Vercel d0, ETH Zurich 2026).",
+        "avoid_when": "Removing a critical non-inferable invariant without an automated check replacing it.",
+        "backfire_risk": "Over-pruning mandatory build/test entry points can increase exploratory reads.",
+        "cost_profile": "low_impl_negative_ongoing",
+        "reversibility": "high",
+        "provider_compatibility": "portable",
+    },
+    {
+        "id": "knowledge_or_decision_record",
+        "family": "knowledge_and_memory",
+        "enforcement": "advisory",
+        "evidence_basis": "established_swe",
+        "use_when": "Non-inferable architectural rationale or trade-offs must survive across agents and sessions with provenance.",
+        "avoid_when": "Rules are volatile or unverified; stale memory causes experience-following error propagation (ACL 2026).",
+        "backfire_risk": "Accumulating unpruned records without freshness checks degrades decisions.",
+        "cost_profile": "low_impl_medium_maintenance",
+        "reversibility": "high",
+        "provider_compatibility": "portable",
+    },
+    {
+        "id": "stale_knowledge_cleanup",
+        "family": "knowledge_and_memory",
+        "enforcement": "governance",
+        "evidence_basis": "empirical_and_case_study",
+        "use_when": "Outdated docs, memory entries, or deprecated examples repeatedly mislead coding agents (100% relapse if unpurged).",
+        "avoid_when": "Unclear whether a record is still relied upon by another subsystem—verify references first.",
+        "backfire_risk": "Low if git-versioned; verify no active scripts reference removed docs.",
+        "cost_profile": "low_impl_negative_ongoing",
+        "reversibility": "high",
+        "provider_compatibility": "portable",
+    },
+    {
+        "id": "remove_conflicting_instructions",
+        "family": "instructions_and_guidance",
+        "enforcement": "governance",
+        "evidence_basis": "empirical_and_production",
+        "use_when": "Rules across CLAUDE.md, AGENTS.md, GEMINI.md, or skills contradict each other or cause procedural over-exploration.",
+        "avoid_when": "The apparent conflict is actually an unresolved product requirement—clarify requirements first.",
+        "backfire_risk": "Resolving a conflict by stacking a third meta-rule makes compliance worse.",
+        "cost_profile": "low_impl_negative_ongoing",
+        "reversibility": "high",
+        "provider_compatibility": "portable",
+    },
+    {
+        "id": "provider_hook_or_scoped_rule",
+        "family": "constraints_and_guardrails",
+        "enforcement": "deterministic_or_scoped",
+        "evidence_basis": "provider_docs_and_production",
+        "use_when": "Path-scoped rules (e.g. Claude `.claude/rules/`) or lifecycle hooks (Claude/Codex/Gemini) are justified for recurring localized or high-risk violations.",
+        "avoid_when": "A portable linter/test/CLI can enforce the invariant across ALL agents, or when per-tool hooks would block normal TDD iteration.",
+        "backfire_risk": "Provider lock-in (other agents miss the rule unless documented) and high developer friction from noisy hooks.",
+        "cost_profile": "medium_impl_medium_maintenance",
+        "reversibility": "high",
+        "provider_compatibility": "provider_specific",
+    },
+    {
+        "id": "improve_existing_skill",
+        "family": "skills_and_workflows",
+        "enforcement": "workflow",
+        "evidence_basis": "production",
+        "use_when": "An existing skill already targets the workflow but misses a check, invokes the wrong command, or triggers at the wrong time.",
+        "avoid_when": "The skill is fundamentally redundant (consolidate/remove instead) or a deterministic check is strictly better.",
+        "backfire_risk": "Bloating SKILL.md Level-2 instructions or auto-eligible Level-1 frontmatter.",
+        "cost_profile": "low_impl_low_ongoing",
+        "reversibility": "high",
+        "provider_compatibility": "portable_via_agentskills",
+    },
+    {
+        "id": "consolidate_or_simplify_capabilities",
+        "family": "capability_lifecycle",
+        "enforcement": "governance",
+        "evidence_basis": "case_study_and_production",
+        "use_when": "Multiple individually reasonable skills, rules, or tools overlap, confuse selection, or inflate maintenance/usage.",
+        "avoid_when": "Capabilities serve genuinely orthogonal lifecycles where merging creates tight coupling.",
+        "backfire_risk": "Breaking callers or habits if old entry points are removed without updating discovery pointers.",
+        "cost_profile": "medium_impl_negative_ongoing",
+        "reversibility": "medium",
+        "provider_compatibility": "portable",
+    },
+    {
+        "id": "project_cli_tool",
+        "family": "tools_and_environment",
+        "enforcement": "affordance",
+        "evidence_basis": "empirical_aci",
+        "use_when": "Agents repeatedly perform error-prone multi-step shell sequences that a compact, deterministic CLI with clear output eliminates (SWE-agent ACI).",
+        "avoid_when": "Standard unix/repo commands already work cleanly (avoid Vercel 16-micro-tool bloat).",
+        "backfire_risk": "Tool maintenance drift if the wrapper hides real errors or duplicates package scripts.",
+        "cost_profile": "medium_impl_low_ongoing",
+        "reversibility": "high",
+        "provider_compatibility": "portable",
+    },
+    {
+        "id": "runtime_diagnostic_or_inspection_tool",
+        "family": "observability_and_diagnostics",
+        "enforcement": "affordance",
+        "evidence_basis": "empirical_and_swe",
+        "use_when": "Agents guess blindly at runtime state because logs/state are opaque or uninspectable (prevents 6-26% confident fabrication on partial outputs).",
+        "avoid_when": "Existing logs or test assertions already expose the failing state clearly.",
+        "backfire_risk": "Verbose unfiltered dumps pollute context; outputs must be compact and machine-readable.",
+        "cost_profile": "medium_impl_low_ongoing",
+        "reversibility": "high",
+        "provider_compatibility": "portable",
+    },
+    {
+        "id": "executable_architecture_constraint",
+        "family": "constraints_and_guardrails",
+        "enforcement": "deterministic",
+        "evidence_basis": "established_swe_and_production",
+        "use_when": "Architectural or dependency boundaries are repeatedly violated despite instructions (Architectural Fitness Functions; OpenAI structural tests).",
+        "avoid_when": "The boundary is still evolving/ambiguous or requires nuanced human trade-offs (high false-positive friction).",
+        "backfire_risk": "Overly rigid rules block legitimate refactoring or encourage workarounds/escape-hatch abuse.",
+        "cost_profile": "medium_impl_low_ongoing",
+        "reversibility": "high",
+        "provider_compatibility": "portable",
+    },
+    {
+        "id": "approval_or_permission_boundary",
+        "family": "constraints_and_guardrails",
+        "enforcement": "deterministic",
+        "evidence_basis": "security_and_provider_docs",
+        "use_when": "High-impact security, secret, or destructive operations require immediate containment even after a single incident (Hierarchy of Controls).",
+        "avoid_when": "Applied broadly to safe read/test actions, inducing approval fatigue and rubber-stamping.",
+        "backfire_risk": "Excessive permission prompts train developers to auto-approve everything.",
+        "cost_profile": "low_impl_low_ongoing",
+        "reversibility": "high",
+        "provider_compatibility": "provider_specific_configs",
+    },
+    {
+        "id": "regression_test",
+        "family": "verification_and_feedback",
+        "enforcement": "deterministic_feedback",
+        "evidence_basis": "established_swe",
+        "use_when": "A recurring or high-impact defect slipped past existing checks due to a concrete verification blind spot.",
+        "avoid_when": "Existing tests already cover the path (fix discovery/execution instead) or the test only asserts mocks/implementation details.",
+        "backfire_risk": "Flaky or mock-heavy tests give false green signals and slow every future session.",
+        "cost_profile": "low_impl_low_ongoing",
+        "reversibility": "high",
+        "provider_compatibility": "portable",
+    },
+    {
+        "id": "targeted_verification_workflow",
+        "family": "verification_and_feedback",
+        "enforcement": "workflow",
+        "evidence_basis": "production",
+        "use_when": "Agents either skip slow tests or burn quota re-running full suites on minor edits.",
+        "avoid_when": "The full test suite already runs in a few seconds.",
+        "backfire_risk": "Relying solely on narrow tests without a final integration/CI gate can miss cross-module regressions.",
+        "cost_profile": "low_impl_negative_ongoing",
+        "reversibility": "high",
+        "provider_compatibility": "portable",
+    },
+    {
+        "id": "independent_verification_gate",
+        "family": "verification_and_feedback",
+        "enforcement": "feedback_to_deterministic",
+        "evidence_basis": "empirical_metr_anthropic",
+        "use_when": "Agents exhibit premature completion, test tampering, or reward hacking against self-written checks.",
+        "avoid_when": "Low-risk trivial edits where decoupled review adds pure latency.",
+        "backfire_risk": "Rubber-stamp subagent reviewers add token cost without real defect detection.",
+        "cost_profile": "medium_impl_medium_ongoing",
+        "reversibility": "high",
+        "provider_compatibility": "portable",
+    },
+    {
+        "id": "checkpoint_or_handoff_workflow",
+        "family": "agent_health_and_recovery",
+        "enforcement": "workflow",
+        "evidence_basis": "production_anthropic",
+        "use_when": "Long-running or post-compaction sessions repeatedly drop constraints, progress, or prior failed-path knowledge.",
+        "avoid_when": "Short single-turn tasks where maintaining handoff files is pure ceremony.",
+        "backfire_risk": "Unpruned checkpoint files become stale memory in future unrelated tasks.",
+        "cost_profile": "low_impl_low_ongoing",
+        "reversibility": "high",
+        "provider_compatibility": "portable",
+    },
+    {
+        "id": "fresh_session_protocol",
+        "family": "agent_health_and_recovery",
+        "enforcement": "workflow",
+        "evidence_basis": "empirical_ms_salesforce",
+        "use_when": "Multi-turn sessions lock into wrong early assumptions or polluted context (~39% multi-turn reliability drop; resetting beats continuing).",
+        "avoid_when": "The failure is a deterministic missing tool or broken test that persists identically in a fresh session.",
+        "backfire_risk": "Resetting without a compact verified checkpoint loses hard-won codebase understanding.",
+        "cost_profile": "low_impl_low_ongoing",
+        "reversibility": "high",
+        "provider_compatibility": "portable",
+    },
+    {
+        "id": "software_architecture_improvement",
+        "family": "software_architecture_and_design",
+        "enforcement": "elimination_by_design",
+        "evidence_basis": "established_swe",
+        "use_when": "Ambiguous interfaces, hidden coupling, or tangled modules make correct edits inherently error-prone for both humans and agents.",
+        "avoid_when": "Scope/blast radius exceeds the problem's severity or diagnosis is still unverified.",
+        "backfire_risk": "High upfront implementation cost and regression risk if performed without strong characterization tests.",
+        "cost_profile": "high_impl_negative_ongoing",
+        "reversibility": "low_to_medium",
+        "provider_compatibility": "portable",
+    },
+    {
+        "id": "targeted_investigation",
+        "family": "capability_lifecycle",
+        "enforcement": "governance",
+        "evidence_basis": "established_swe",
+        "use_when": "Multiple plausible explanations exist, diagnosis confidence is low, or insufficient evidence prevents proportionate intervention selection.",
+        "avoid_when": "A high-severity security/data-loss risk requires immediate containment first.",
+        "backfire_risk": "Open-ended research without a disconfirming hypothesis wastes time and tokens.",
+        "cost_profile": "low_impl_zero_ongoing",
+        "reversibility": "high",
+        "provider_compatibility": "portable",
+    },
+    {
+        "id": "remove_harness_complexity",
+        "family": "capability_lifecycle",
+        "enforcement": "governance",
+        "evidence_basis": "case_study_vercel_anthropic",
+        "use_when": "An existing rule, skill, hook, or tool creates maintenance/usage overhead without demonstrated real-world benefit.",
+        "avoid_when": "The capability protects against a rare high-severity hazard whose absence of incidents reflects prevention rather than irrelevance.",
+        "backfire_risk": "Re-exposing a previously solved failure mode if removed without monitoring for recurrence.",
+        "cost_profile": "low_impl_negative_ongoing",
+        "reversibility": "high",
+        "provider_compatibility": "portable",
+    },
+)
+
+INTERVENTION_MECHANISM_BY_ID: Dict[str, Dict[str, Any]] = {m["id"]: m for m in INTERVENTION_MECHANISMS}
+
+
+def mechanisms_for_family(family_id: str) -> List[Dict[str, Any]]:
+    return [m for m in INTERVENTION_MECHANISMS if m.get("family") == family_id]
+
 # Concerns that may be served by user-level/runtime mechanisms when --include-user is False.
 USER_OR_RUNTIME_SCOPED_CONCERNS = frozenset(
     {
@@ -491,6 +840,13 @@ def is_valid_failure_mode_id(failure_mode_id: str) -> bool:
     return val in FAILURE_MODE_BY_ID or val in EPISTEMIC_PLACEHOLDERS or bool(CUSTOM_SLUG_RE.match(val))
 
 
+def is_valid_custom_slug(value: str) -> bool:
+    """Return True if value matches extensible `custom:<slug>`."""
+    if not isinstance(value, str):
+        return False
+    return bool(CUSTOM_SLUG_RE.match(value.strip()))
+
+
 def failure_modes_for_concern(concern_id: str) -> List[Dict[str, Any]]:
     return [fm for fm in FAILURE_MODES if concern_id in fm.get("related_concerns", [])]
 
@@ -499,6 +855,7 @@ def get_taxonomy_snapshot(
     *,
     section: str = "summary",
     concern_filter: Optional[str] = None,
+    family_filter: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Return a progressively scoped taxonomy slice so agents never need to load everything upfront."""
     base: Dict[str, Any] = {
@@ -506,7 +863,7 @@ def get_taxonomy_snapshot(
         "extensibility": {
             "placeholders": list(EPISTEMIC_PLACEHOLDERS),
             "custom_slug_pattern": CUSTOM_SLUG_RE.pattern,
-            "note": "Do not force ambiguous incidents into a predefined category; use 'unclassified', 'unknown', or 'custom:<slug>'.",
+            "note": "Do not force ambiguous incidents or novel interventions into a predefined category; use 'unclassified', 'unknown', or 'custom:<slug>'.",
         },
     }
     if section == "concerns":
@@ -527,6 +884,12 @@ def get_taxonomy_snapshot(
             "investigate context, tooling, instructions, environment, task_complexity, model_configuration, and "
             "ordinary_output_variability. Candidate interventions are human-reviewable proposals only (never auto-executed in MVP)."
         )
+    elif section == "interventions":
+        fams = [INTERVENTION_FAMILY_BY_ID[family_filter]] if (family_filter and family_filter in INTERVENTION_FAMILY_BY_ID) else list(INTERVENTION_FAMILIES)
+        mechs = mechanisms_for_family(family_filter) if family_filter else list(INTERVENTION_MECHANISMS)
+        base["family_filter"] = family_filter
+        base["intervention_families"] = fams
+        base["intervention_mechanisms"] = mechs
     elif section == "all":
         base["entities"] = list(TAXONOMY_ENTITIES)
         base["domains"] = list(CONCERN_DOMAINS)
@@ -535,15 +898,20 @@ def get_taxonomy_snapshot(
         base["degradation_signals"] = list(DEGRADATION_SIGNALS)
         base["alternative_explanation_domains"] = list(ALTERNATIVE_EXPLANATION_DOMAINS)
         base["candidate_interventions_manual_only"] = list(DEGRADATION_CANDIDATE_INTERVENTIONS)
+        base["intervention_families"] = list(INTERVENTION_FAMILIES)
+        base["intervention_mechanisms"] = list(INTERVENTION_MECHANISMS)
     else:
         base["entities"] = list(TAXONOMY_ENTITIES)
         base["concern_ids"] = list(CONCERN_IDS)
         base["failure_mode_count"] = len(FAILURE_MODES)
         base["degradation_signal_count"] = len(DEGRADATION_SIGNALS)
+        base["intervention_family_count"] = len(INTERVENTION_FAMILIES)
+        base["intervention_mechanism_count"] = len(INTERVENTION_MECHANISMS)
         base["progressive_usage"] = [
             "hil taxonomy --concerns",
             "hil taxonomy --failure-modes [--concern <concern_id>]",
             "hil taxonomy --degradation",
+            "hil taxonomy --interventions [--family <family_id>]",
         ]
     return base
 
@@ -552,9 +920,10 @@ def format_taxonomy_markdown(
     *,
     section: str = "summary",
     concern_filter: Optional[str] = None,
+    family_filter: Optional[str] = None,
 ) -> str:
     """Format a compact progressive-disclosure Markdown view of the taxonomy."""
-    lines: List[str] = [f"# Harness Concern & Failure-Mode Taxonomy (v{TAXONOMY_VERSION})", ""]
+    lines: List[str] = [f"# Harness Concern, Failure-Mode & Intervention Taxonomy (v{TAXONOMY_VERSION})", ""]
 
     if section == "concerns":
         by_dom: Dict[str, List[Dict[str, Any]]] = {}
@@ -599,6 +968,26 @@ def format_taxonomy_markdown(
         )
         return "\n".join(lines) + "\n"
 
+    if section == "interventions":
+        hdr = f"## Intervention Mechanism Families & Decision Guidance (family: `{family_filter}`)" if family_filter else "## Intervention Mechanism Families (13 Extensible Families)"
+        lines.append(hdr)
+        fams = [INTERVENTION_FAMILY_BY_ID[family_filter]] if (family_filter and family_filter in INTERVENTION_FAMILY_BY_ID) else list(INTERVENTION_FAMILIES)
+        for fam in fams:
+            lines.append(f"- `{fam['id']}` — **{fam['label']}** (`{fam['enforcement_level']}`): {fam['summary']}")
+        lines.extend(["", "## Decision-Oriented Mechanism Guidance (When to Use vs. Avoid)"])
+        mechs = mechanisms_for_family(family_filter) if family_filter else list(INTERVENTION_MECHANISMS)
+        if not mechs:
+            lines.append("- No predefined mechanisms match this family filter.")
+        for m in mechs:
+            lines.append(
+                f"- `{m['id']}` [{m['family']} | `{m['enforcement']}` | `{m['provider_compatibility']}` | reversibility=`{m['reversibility']}`]"
+            )
+            lines.append(f"  - *Use when:* {m['use_when']}")
+            lines.append(f"  - *Avoid when:* {m['avoid_when']}")
+            lines.append(f"  - *Backfire risk:* {m['backfire_risk']}")
+        lines.extend(["", "Extensible custom intervention types supported via `custom:<slug>`."])
+        return "\n".join(lines) + "\n"
+
     # Default compact summary
     lines.append("## Seven Distinct Conceptual Entities")
     for idx, ent in enumerate(TAXONOMY_ENTITIES, start=1):
@@ -609,10 +998,14 @@ def format_taxonomy_markdown(
     lines.extend(
         [
             "",
+            f"## Intervention Families ({len(INTERVENTION_FAMILIES)} families, {len(INTERVENTION_MECHANISMS)} cataloged mechanisms + `custom:<slug>`)",
+            "- Run `hil taxonomy --interventions [--family <family_id>]` to inspect when to use vs. avoid each mechanism.",
+            "",
             "## Progressive Lookup Commands",
             "- `hil taxonomy --concerns`",
             "- `hil taxonomy --failure-modes [--concern <concern_id>]`",
             "- `hil taxonomy --degradation`",
+            "- `hil taxonomy --interventions [--family <family_id>]`",
         ]
     )
     return "\n".join(lines) + "\n"
