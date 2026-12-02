@@ -1,0 +1,491 @@
+"""Project-local file storage with atomic writes, advisory locking, secret guard, and deduplication."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+
+from . import SCHEMA_VERSION
+from .models import (
+    ValidationError,
+    utc_now_iso,
+    validate_improvement,
+    validate_incident,
+)
+from .redact import redact_object, scan_object
+
+STORE_DIR_NAME = ".harness-loop"
+INCIDENTS_DIR = "incidents"
+IMPROVEMENTS_DIR = "improvements"
+LESSONS_DIR = "lessons"
+PROJECT_META_FILE = "project.json"
+LOCK_FILE = ".lock"
+
+_STOPWORDS: Set[str] = {
+    "the", "and", "for", "with", "that", "this", "from", "when", "into", "not", "are",
+    "was", "were", "has", "have", "had", "but", "after", "before", "does", "did", "still",
+    "should", "could", "would", "only", "user", "agent", "code", "task", "file", "files",
+}
+_TOKEN_RE = re.compile(r"[a-z0-9_./-]{3,}")
+
+
+class StoreError(RuntimeError):
+    """Base error for store operations."""
+
+
+class SensitiveDataError(StoreError):
+    """Raised when unredacted secrets are detected before persistence."""
+
+    def __init__(self, findings: List[Dict[str, str]]) -> None:
+        self.findings = findings
+        summary = ", ".join(f"{f['field']} ({f['type']})" for f in findings)
+        super().__init__(
+            f"Sensitive data detected in: {summary}. "
+            f"Remove secrets before saving or pass --redact to sanitize automatically."
+        )
+
+
+class DuplicateIncidentError(StoreError):
+    """Raised when a new incident strongly matches an existing incident."""
+
+    def __init__(self, matches: List[Dict[str, Any]]) -> None:
+        self.matches = matches
+        desc = "; ".join(
+            f"{m['incident_id']} (score={m['score']:.2f}, status={m['resolution_status']}): {m['symptom']}"
+            for m in matches
+        )
+        super().__init__(
+            f"Potential duplicate incident(s) detected: {desc}. "
+            f"Use `hil append <INC-ID>` to add evidence to the existing incident, "
+            f"or pass --force-new to create a distinct linked incident."
+        )
+
+
+def _is_within(path: Path, ancestor: Path) -> bool:
+    try:
+        path.resolve().relative_to(ancestor.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _is_plugin_cache_path(path: Path) -> bool:
+    parts = path.resolve().parts
+    for i in range(len(parts) - 1):
+        if parts[i] == ".claude" and parts[i + 1] == "plugins":
+            return True
+    return False
+
+
+def assert_safe_workspace(project_root: Path) -> None:
+    """Refuse to write project-local incident data inside a Claude plugin install/cache dir."""
+    resolved = project_root.resolve()
+    if _is_plugin_cache_path(resolved):
+        raise StoreError(
+            f"Refusing to store project-specific incident data inside the Claude plugin "
+            f"installation/cache directory ({resolved}). Run `hil` from your active project "
+            f"workspace or pass --root <workspace>."
+        )
+
+    plugin_data = os.environ.get("CLAUDE_PLUGIN_DATA")
+    if plugin_data and _is_within(resolved, Path(plugin_data).expanduser()):
+        raise StoreError(
+            f"Refusing to store project-specific incident data inside CLAUDE_PLUGIN_DATA "
+            f"({resolved}). Project incidents must live in the active repository."
+        )
+
+    plugin_root = os.environ.get("CLAUDE_PLUGIN_ROOT")
+    allow_plugin_root = os.environ.get("HIL_ALLOW_PLUGIN_ROOT") == "1"
+    if plugin_root and not allow_plugin_root and _is_within(resolved, Path(plugin_root).expanduser()):
+        raise StoreError(
+            f"Refusing to store project-specific incident data inside CLAUDE_PLUGIN_ROOT "
+            f"({resolved}). Switch to your active project workspace or pass --root <workspace>."
+        )
+
+
+def detect_workspace_kind(root: Path) -> str:
+    """Classify the resolved workspace as git_repo, git_worktree, or non_git_dir."""
+    dot_git = root / ".git"
+    if dot_git.is_dir():
+        return "git_repo"
+    if dot_git.is_file():
+        try:
+            content = dot_git.read_text(encoding="utf-8", errors="replace").strip()
+            if content.startswith("gitdir:"):
+                return "git_worktree"
+        except OSError:
+            pass
+        return "git_worktree"
+    return "non_git_dir"
+
+
+def resolve_project_root(explicit_root: Optional[str] = None) -> Path:
+    """Resolve the active workspace root (git root, git worktree root, or non-git directory).
+
+    Always resolves from explicit_root or Path.cwd(), never from the plugin installation path.
+    """
+    if explicit_root:
+        start = Path(explicit_root).expanduser().resolve()
+        if start.is_file():
+            start = start.parent
+    else:
+        start = Path.cwd().resolve()
+
+    # If explicit_root already points to a non-git dir, honor it directly unless inside a git repo
+    # only when explicit_root is omitted; when explicit_root is given, check it directly first.
+    if explicit_root:
+        if (start / STORE_DIR_NAME).is_dir() or (start / ".git").exists():
+            return start
+        return start
+
+    for candidate in (start, *start.parents):
+        if _is_plugin_cache_path(candidate):
+            # Never walk upward out of or into a plugin cache directory
+            return start
+        if (candidate / STORE_DIR_NAME).is_dir() or (candidate / ".git").exists():
+            return candidate
+    return start
+
+
+def inspect_workspace(explicit_root: Optional[str] = None) -> Dict[str, Any]:
+    """Return diagnostic details distinguishing plugin install root from active workspace."""
+    active_root = resolve_project_root(explicit_root)
+    plugin_install_root = Path(__file__).resolve().parents[2]
+    safe = True
+    safety_error = ""
+    try:
+        assert_safe_workspace(active_root)
+    except StoreError as exc:
+        safe = False
+        safety_error = str(exc)
+
+    return {
+        "active_workspace": str(active_root),
+        "workspace_kind": detect_workspace_kind(active_root),
+        "store_dir": str(active_root / STORE_DIR_NAME),
+        "plugin_code_root": str(plugin_install_root),
+        "env_claude_plugin_root": os.environ.get("CLAUDE_PLUGIN_ROOT"),
+        "env_claude_plugin_data": os.environ.get("CLAUDE_PLUGIN_DATA"),
+        "workspace_safe_for_writes": safe,
+        "safety_error": safety_error,
+    }
+
+
+def derive_project_id(root: Path) -> str:
+    return root.name or "unnamed-project"
+
+
+def _atomic_write_json(path: Path, data: Dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, indent=2, ensure_ascii=False, sort_keys=False) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _read_json(path: Path) -> Dict[str, Any]:
+    with path.open("r", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _tokenize(text: str) -> Set[str]:
+    tokens = set(_TOKEN_RE.findall(text.lower()))
+    return {t for t in tokens if t not in _STOPWORDS}
+
+
+def _incident_text(record: Dict[str, Any]) -> str:
+    facts = record.get("facts", {})
+    parts = [
+        str(facts.get("user_reported_symptom", "")),
+        str(facts.get("expected_behavior", "")),
+        str(facts.get("actual_behavior", "")),
+        " ".join(facts.get("affected_components", [])),
+    ]
+    return " ".join(parts)
+
+
+def compute_similarity(a: Dict[str, Any], b: Dict[str, Any]) -> float:
+    """Lightweight deterministic similarity score in [0.0, 1.0]."""
+    tok_a = _tokenize(_incident_text(a))
+    tok_b = _tokenize(_incident_text(b))
+    if not tok_a or not tok_b:
+        return 0.0
+    jaccard = len(tok_a & tok_b) / float(len(tok_a | tok_b))
+
+    comp_a = {c.lower() for c in a.get("facts", {}).get("affected_components", [])}
+    comp_b = {c.lower() for c in b.get("facts", {}).get("affected_components", [])}
+    comp_boost = 0.0
+    if comp_a and comp_b and (comp_a & comp_b):
+        comp_boost = 0.20
+
+    cat_boost = 0.10 if a.get("category") and a.get("category") == b.get("category") else 0.0
+    return min(1.0, jaccard + comp_boost + cat_boost)
+
+
+class ProjectStore:
+    """Project-local persistence layer under `<repo>/.harness-loop/`."""
+
+    def __init__(self, project_root: Path) -> None:
+        self.project_root = project_root.resolve()
+        self.store_dir = self.project_root / STORE_DIR_NAME
+        self.incidents_dir = self.store_dir / INCIDENTS_DIR
+        self.improvements_dir = self.store_dir / IMPROVEMENTS_DIR
+        self.lessons_dir = self.store_dir / LESSONS_DIR
+        self.meta_path = self.store_dir / PROJECT_META_FILE
+        self.lock_path = self.store_dir / LOCK_FILE
+
+    def is_initialized(self) -> bool:
+        return self.meta_path.is_file()
+
+    def init(self, project_id: Optional[str] = None) -> Dict[str, Any]:
+        assert_safe_workspace(self.project_root)
+        self.incidents_dir.mkdir(parents=True, exist_ok=True)
+        self.improvements_dir.mkdir(parents=True, exist_ok=True)
+        self.lessons_dir.mkdir(parents=True, exist_ok=True)
+        if self.meta_path.is_file():
+            meta = _read_json(self.meta_path)
+            if project_id and project_id.strip():
+                meta["project_id"] = project_id.strip()
+                meta["updated_at"] = utc_now_iso()
+                _atomic_write_json(self.meta_path, meta)
+            return meta
+        now = utc_now_iso()
+        meta = {
+            "schema_version": SCHEMA_VERSION,
+            "project_id": (project_id or derive_project_id(self.project_root)).strip(),
+            "workspace_kind": detect_workspace_kind(self.project_root),
+            "created_at": now,
+            "updated_at": now,
+        }
+        _atomic_write_json(self.meta_path, meta)
+        return meta
+
+    def get_project_id(self) -> str:
+        if self.meta_path.is_file():
+            return str(_read_json(self.meta_path).get("project_id", derive_project_id(self.project_root)))
+        return derive_project_id(self.project_root)
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        assert_safe_workspace(self.project_root)
+        self.store_dir.mkdir(parents=True, exist_ok=True)
+        with self.lock_path.open("a+", encoding="utf-8") as lock_fh:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+
+    def _guard_secrets(self, record: Dict[str, Any], *, redact: bool) -> Dict[str, Any]:
+        findings = scan_object(record)
+        if not findings:
+            return record
+        if not redact:
+            raise SensitiveDataError(findings)
+        cleaned, notes = redact_object(record)
+        existing_notes = list(cleaned.get("redactions_applied", []))
+        for n in notes:
+            if n not in existing_notes:
+                existing_notes.append(n)
+        cleaned["redactions_applied"] = existing_notes
+        return cleaned
+
+    def incident_path(self, incident_id: str) -> Path:
+        return self.incidents_dir / f"{incident_id}.json"
+
+    def improvement_path(self, improvement_id: str) -> Path:
+        return self.improvements_dir / f"{improvement_id}.json"
+
+    def lesson_path(self, lesson_id: str) -> Path:
+        return self.lessons_dir / f"{lesson_id}.json"
+
+    def list_incidents(
+        self,
+        *,
+        status: Optional[str] = None,
+        category: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        if not self.incidents_dir.is_dir():
+            return []
+        records: List[Dict[str, Any]] = []
+        for path in sorted(self.incidents_dir.glob("INC-*.json")):
+            rec = _read_json(path)
+            if status and rec.get("resolution_status") != status:
+                continue
+            if category and rec.get("category") != category:
+                continue
+            records.append(rec)
+        records.sort(key=lambda r: (r.get("timestamp", ""), r.get("incident_id", "")))
+        return records
+
+    def get_incident(self, incident_id: str) -> Dict[str, Any]:
+        path = self.incident_path(incident_id)
+        if not path.is_file():
+            raise StoreError(f"Incident not found: {incident_id}")
+        return _read_json(path)
+
+    def find_similar_incidents(
+        self,
+        candidate: Dict[str, Any],
+        *,
+        threshold: float = 0.50,
+    ) -> List[Dict[str, Any]]:
+        matches: List[Dict[str, Any]] = []
+        for existing in self.list_incidents():
+            if existing.get("incident_id") == candidate.get("incident_id"):
+                continue
+            if existing.get("resolution_status") in ("duplicate", "dismissed"):
+                continue
+            score = compute_similarity(candidate, existing)
+            if score >= threshold:
+                matches.append(
+                    {
+                        "incident_id": existing["incident_id"],
+                        "score": round(score, 3),
+                        "resolution_status": existing.get("resolution_status"),
+                        "category": existing.get("category"),
+                        "symptom": existing.get("facts", {}).get("user_reported_symptom", ""),
+                    }
+                )
+        matches.sort(key=lambda m: m["score"], reverse=True)
+        return matches
+
+    def save_incident(
+        self,
+        record: Dict[str, Any],
+        *,
+        redact: bool = False,
+        force_new: bool = False,
+        duplicate_threshold: float = 0.50,
+    ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+        with self._locked():
+            self.init(record.get("project_id"))
+            guarded = self._guard_secrets(record, redact=redact)
+            validate_incident(guarded)
+
+            similar = self.find_similar_incidents(guarded, threshold=duplicate_threshold)
+            if similar and not force_new:
+                raise DuplicateIncidentError(similar)
+
+            # Link top related incidents if caller explicitly forced a new record
+            if similar and force_new:
+                rel = list(guarded["links"].get("related_incidents", []))
+                for m in similar[:3]:
+                    if m["incident_id"] not in rel:
+                        rel.append(m["incident_id"])
+                guarded["links"]["related_incidents"] = rel
+
+            target = self.incident_path(guarded["incident_id"])
+            if target.exists():
+                raise StoreError(f"Incident ID collision: {guarded['incident_id']}")
+            _atomic_write_json(target, guarded)
+            return guarded, similar
+
+    def update_incident(
+        self,
+        incident_id: str,
+        mutator,
+        *,
+        redact: bool = False,
+    ) -> Dict[str, Any]:
+        with self._locked():
+            rec = self.get_incident(incident_id)
+            mutator(rec)
+            rec["updated_at"] = utc_now_iso()
+            guarded = self._guard_secrets(rec, redact=redact)
+            validate_incident(guarded)
+            _atomic_write_json(self.incident_path(incident_id), guarded)
+            return guarded
+
+    def list_improvements(self, *, status: Optional[str] = None) -> List[Dict[str, Any]]:
+        if not self.improvements_dir.is_dir():
+            return []
+        records: List[Dict[str, Any]] = []
+        for path in sorted(self.improvements_dir.glob("IMP-*.json")):
+            rec = _read_json(path)
+            if status and rec.get("status") != status:
+                continue
+            records.append(rec)
+        records.sort(key=lambda r: (r.get("created_at", ""), r.get("improvement_id", "")))
+        return records
+
+    def get_improvement(self, improvement_id: str) -> Dict[str, Any]:
+        path = self.improvement_path(improvement_id)
+        if not path.is_file():
+            raise StoreError(f"Improvement not found: {improvement_id}")
+        return _read_json(path)
+
+    def save_improvement(
+        self,
+        record: Dict[str, Any],
+        *,
+        redact: bool = False,
+    ) -> Dict[str, Any]:
+        with self._locked():
+            self.init(record.get("project_id"))
+            guarded = self._guard_secrets(record, redact=redact)
+            validate_improvement(guarded)
+
+            # Verify every referenced motivating incident exists in this project's store.
+            for inc_id in guarded["motivating_incidents"]:
+                if not self.incident_path(inc_id).is_file():
+                    raise ValidationError(
+                        f"Motivating incident '{inc_id}' does not exist in {self.incidents_dir}."
+                    )
+
+            target = self.improvement_path(guarded["improvement_id"])
+            if target.exists():
+                raise StoreError(f"Improvement ID collision: {guarded['improvement_id']}")
+            _atomic_write_json(target, guarded)
+
+            # Back-link motivating incidents unless outcome is reject/defer
+            if guarded["outcome_type"] not in ("reject", "defer"):
+                for inc_id in guarded["motivating_incidents"]:
+                    inc = self.get_incident(inc_id)
+                    inc["links"]["proposed_improvement_id"] = guarded["improvement_id"]
+                    if inc["resolution_status"] == "open":
+                        inc["resolution_status"] = "linked_to_improvement"
+                    inc["updated_at"] = utc_now_iso()
+                    _atomic_write_json(self.incident_path(inc_id), inc)
+
+            return guarded
+
+    def update_improvement(
+        self,
+        improvement_id: str,
+        mutator,
+        *,
+        redact: bool = False,
+    ) -> Dict[str, Any]:
+        with self._locked():
+            rec = self.get_improvement(improvement_id)
+            mutator(rec)
+            rec["updated_at"] = utc_now_iso()
+            guarded = self._guard_secrets(rec, redact=redact)
+            validate_improvement(guarded)
+            _atomic_write_json(self.improvement_path(improvement_id), guarded)
+            return guarded
+
+    def save_lesson(self, lesson: Dict[str, Any], *, redact: bool = False) -> Path:
+        with self._locked():
+            self.init()
+            guarded = self._guard_secrets(lesson, redact=redact)
+            target = self.lesson_path(guarded["lesson_id"])
+            _atomic_write_json(target, guarded)
+            return target

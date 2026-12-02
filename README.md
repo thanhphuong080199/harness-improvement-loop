@@ -1,0 +1,66 @@
+# Harness Improvement Loop (MVP — v0.2.0)
+
+A lightweight, evidence-driven loop for continuously improving each repository's AI coding-agent development harness based on real failures, human corrections, and observed engineering friction.
+
+- **Native Claude Code Plugin**: `.claude-plugin/plugin.json` + `.claude-plugin/marketplace.json` exposing `/harness-improvement-loop:observe` (auto-eligible + manual), `/harness-improvement-loop:audit` (manual-only), and `/harness-improvement-loop:improve` (manual-only).
+- **Reusable by Codex & Gemini**: The exact same `skills/{observe,audit,improve}` directories install project-locally into `.agents/skills/` via `hil install`.
+- **One zero-dependency CLI (`bin/hil`)**: Pure Python 3.9+ stdlib — no databases, no daemons, no MCP servers, no always-running hooks, no extra LLM calls.
+- **Strict project isolation**: Per-record JSON files under `<repo>/.harness-loop/` (handles git roots, subdirectories, git worktrees, and non-git directories; deterministically refuses writes inside plugin caches).
+
+## Quickstart
+
+### Option A: Native Claude Code Plugin (Recommended for Claude Code)
+```bash
+# Session-only test in any repository (zero global config changes)
+cd /path/to/your-project
+claude --plugin-dir /path/to/harness-improvement-loop
+
+# Validate manifests offline
+claude plugin validate /path/to/harness-improvement-loop
+```
+See [docs/claude-code-plugin.md](docs/claude-code-plugin.md) for all 7 exact commands (session-only, persistent user-scope install, GitHub marketplace, validate, update, disable, uninstall).
+
+### Option B: Project-Local Install for Codex / Gemini (or Non-Plugin Claude Code)
+```bash
+# Preview (dry-run by default; zero changes)
+./bin/hil install --target /path/to/repo --providers codex
+
+# Apply with automatic backup for rollback
+./bin/hil install --target /path/to/repo --providers codex --apply
+
+# Diagnostics & overhead measurement
+./bin/hil doctor --target /path/to/repo
+./bin/hil measure --target /path/to/repo
+```
+
+## Verified Overhead Measurements (Measured on This Repo)
+
+*Bytes and line counts are measured directly via `./bin/hil measure --target .`; token figures are heuristic estimates (`chars / 4`), not billed API measurements.*
+
+| Context Tier | Measured Size | Heuristic Token Estimate | When Loaded |
+| :--- | :--- | :--- | :--- |
+| Native Claude plugin auto-eligible L1 (`observe`) | **392 B** | **~98 tokens** | Startup (auto-selection) |
+| Manual-only L1 (`audit` + `improve`, `disable-model-invocation: true`) | 587 B | ~146 tokens | Slash menu only |
+| Optional Codex/Gemini routing snippet (`AGENTS.md`) | 549 B (6 lines) | ~137 tokens | Always loaded (Codex/Gemini) |
+| Level 2 `SKILL.md` bodies (`observe` / `audit` / `improve`) | 4,034 B / 2,896 B / 3,733 B | ~1,008 / ~724 / ~933 | Only on invocation |
+| Level 3 `references/` (3 files, 1 per skill) | 10,322 B total | ~2,580 total | Only on demand |
+| `.harness-loop/` incident history | **0 B** | **0 tokens** | Never auto-injected |
+
+## Verification Results
+
+```bash
+/usr/bin/python3 -m unittest discover -s tests -v
+```
+- **21 / 21 tests pass** on macOS built-in Python `3.9.6` (5.16s), covering:
+  - All 13 representative failure/guardrail scenarios + CLI end-to-end (`tests/test_harness_loop.py`).
+  - Native Claude Code plugin manifest validation, real `claude 2.1.89` lifecycle (`marketplace add`, `install`, `list`, `disable`, `enable`, version bump `0.2.0` -> `0.2.1` + `update`, `uninstall`) in an isolated temp `HOME`, git root/subdir/worktree/non-git resolution, plugin cache write guard, incident preservation across updates/uninstall, and coexistence with mock `superpowers`/`ponytail` plugins (`tests/test_claude_plugin.py`).
+- Live interactive LLM skill activation and side-by-side testing with your real installed plugins remain **unverified until live session trials** (see [docs/live-trial-protocol.md](docs/live-trial-protocol.md)).
+
+## Documentation Index
+
+- [docs/claude-code-plugin.md](docs/claude-code-plugin.md) — Native Claude Code plugin guide, all 7 lifecycle commands, verification matrix, provider limitations.
+- [docs/research-summary.md](docs/research-summary.md) — Targeted research, local host inspection, rejected alternatives, verified references.
+- [docs/architecture.md](docs/architecture.md) — Storage ADR, deterministic guardrails, known limitations, evidence-driven future backlog.
+- [docs/installation-and-rollback.md](docs/installation-and-rollback.md) — Project-local install, preview, backup, rollback for Codex/Gemini/Claude.
+- [docs/harness-lab-export-boundary.md](docs/harness-lab-export-boundary.md) — Future Harness Lab export contract.
+- [docs/live-trial-protocol.md](docs/live-trial-protocol.md) — Live session trial protocol (including `--plugin-dir` + Superpowers/Ponytail side-by-side test).

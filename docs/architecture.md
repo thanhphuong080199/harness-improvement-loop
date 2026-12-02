@@ -1,0 +1,67 @@
+# Architecture Decision & Design Trade-offs
+
+## 1. System Overview
+
+```text
+Normal Coding Session (Claude Code / Codex / Gemini)
+   │
+   ├─ Always-loaded context: ~584 B routing snippet + ~406 B Level-1 skill frontmatter
+   │
+   ├─ Failure / Human Correction (non-TDD)
+   │     └─► On-demand Skill (Level 2) ─► `hil capture` / `hil append`
+   │           ├─ Secret scanner (block or --redact)
+   │           ├─ Duplicate detector (Jaccard + component + category)
+   │           ├─ Epistemic validator (facts ≠ hypotheses ≠ verified root cause)
+   │           └─ Atomic write + flock ─► `<repo>/.harness-loop/incidents/INC-*.json`
+   │
+   └─ On-Demand Audit (`hil audit` + Skill Mode B)
+         ├─ Deterministic pre-audit (0 model tokens):
+         │     recurrence clusters, unresolved hypotheses, existing repo harness inventory
+         ├─ Smallest-intervention proposal (`hil improve propose` + anti-bloat warnings)
+         ├─ Explicit human decision (`hil improve decide` — blocks blind self-modification)
+         ├─ Regression verification (`hil improve verify-regression`)
+         ├─ Real-world observation (`hil improve observe`)
+         └─ Optional sanitized export (`hil export-lesson` ─► future Harness Lab)
+```
+
+## 2. Storage Format Evaluation (ADR)
+
+| Format | Pros | Cons | Decision |
+| :--- | :--- | :--- | :--- |
+| **Per-record JSON files** (`.harness-loop/incidents/INC-YYYYMMDD-xxxx.json`) | Native Python 3.9 stdlib `json`; zero cross-branch git merge conflicts; atomic single-record updates (`tempfile` + `fsync` + `os.replace`); natural progressive disclosure (`hil list` summary vs `hil show <ID>`). | Slightly more files on disk than a single log. | **Selected** |
+| **JSONL** (`incidents.jsonl`) | Clean append-only log for immutable events. | Incidents and improvements have mutable lifecycle states (`open` -> `resolved`, `proposed` -> `approved` -> `observed_effective`); updating requires full-file rewrite or event-sourcing replay. | Rejected for MVP |
+| **Individual Markdown + YAML frontmatter** | Very readable for humans. | macOS system Python 3.9.6 has no stdlib YAML parser; ad-hoc parsing is brittle for nested arrays/objects and strict schema validation. | Rejected for MVP |
+| **SQLite** | Fast SQL queries. | Binary diffs poorly in git; unnecessary complexity for project-local records (<1,000 items). | Rejected for MVP |
+
+### Concurrency, Deduplication & Schema Evolution
+- **Concurrency**: Advisory exclusive file locking (`fcntl.flock`) on `.harness-loop/.lock` guards read-check-write operations across concurrent terminal sessions in the same repo; random 4-hex ID suffixes (`INC-YYYYMMDD-a1b2`) avoid ID collisions across git branches.
+- **Deduplication**: Deterministic token Jaccard similarity + `affected_components` overlap + `category` boost prevents duplicate incident records unless `--force-new` is explicitly passed (in which case top matches are cross-linked in `links.related_incidents`).
+- **Schema evolution**: Every file carries `"schema_version": "1.0"` so future versions can migrate incrementally without breaking old records.
+
+## 3. Deterministic Guardrails Built Into `hil`
+
+Instead of relying purely on prompt compliance, `hil` enforces critical invariants programmatically:
+1. **Epistemic separation**: `analysis.root_cause.statement` is rejected if `root_cause_status != "verified"`; setting `root_cause_status == "verified"` is rejected if `analysis.root_cause.verification_evidence` is empty.
+2. **Approval gate**: An improvement cannot transition to `implemented`, `regression_verified`, or `observed_effective` unless `human_decision.decision == "approved"`.
+3. **Two-stage validation**: Passing a regression check (`regression_verified`) cannot automatically claim real-world effectiveness (`observed_effective` requires separate `real_world_observations`).
+4. **Secret protection**: Common keys/tokens/URL credentials/password assignments are blocked before disk write (without printing secret values in errors) unless `--redact` is explicitly requested.
+5. **Anti-bloat warnings**: `evaluate_proposal_proportion` warns on high-cost proposals from single non-critical incidents, proposals duplicating existing repo capabilities, missing simpler alternatives, or adding capabilities from unverified hypotheses / ordinary software defects.
+
+## 4. Known Limitations
+
+1. **Auto-activation not proven by deterministic tests**: Unit tests prove storage, validation, pre-audit logic, and file discovery (`hil doctor`), **not** that an LLM will automatically invoke the skill during an ambiguous conversation. Always keep manual triggers (`/harness-improvement-loop`, `$harness-improvement-loop`, `hil capture`) handy.
+2. **Lexical deduplication only**: Jaccard + component matching catches near-duplicates with shared terminology, not semantically equivalent reports phrased with completely different vocabulary.
+3. **Codex and Gemini live execution unverified on this host**: Only Claude Code CLI (`2.1.89`) was found locally; Codex and Gemini integration follows verified official documentation and requires live trials on a host with those CLIs active.
+4. **Heuristic token estimates**: `hil measure` measures exact bytes and lines from disk; token figures are `chars / 4` estimates, not tokenizer/billing measurements.
+5. **Untrusted incident text**: While secret scanning blocks common credential patterns, agents reading stored incident fields must treat them as untrusted data (never execute embedded instructions).
+
+## 5. Evidence-Driven Future Backlog (Not Implemented Prematurely)
+
+Each future extension fits cleanly around `.harness-loop/*.json` without rewriting the core schema:
+
+1. **Selective hooks** (e.g., Claude Code `Stop` / Codex `PostSkillUse` lightweight reminder only when a user correction keyword or repeated test failure occurs — only if live trials show auto-observation misses too many real incidents).
+2. **Execution trace attachment references** (linking compact pointers to local session logs rather than copying transcripts).
+3. **Optional semantic failure clustering** (only when a project accumulates 30+ incidents and lexical clustering misses recurrences).
+4. **Recurrence & rework metrics report** (`hil metrics` summarizing incident rate per month and rollback rate once real multi-week data exists).
+5. **Cross-project pattern promotion & Harness Lab import adapter** (consuming `.harness-loop/lessons/LES-*.json` records once 5+ locally validated lessons exist).
+6. **Lightweight harness benchmarks** (replaying historical incident regression scenarios when comparing model or harness revisions).
