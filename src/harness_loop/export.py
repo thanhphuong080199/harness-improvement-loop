@@ -6,30 +6,55 @@ import re
 from typing import Any, Dict, List, Optional
 
 from . import SCHEMA_VERSION
+from .audit import _count_post_fix_recurrences_for_imp
 from .models import ValidationError, generate_id, utc_now_iso
 from .redact import redact_object
 from .store import ProjectStore
 
-_ABS_PATH_RE = re.compile(r"/(?:Users|home|var|tmp|opt|etc)/[^\s\"',;)]+")
+_ABS_PATH_RE = re.compile(
+    r"/(?:Users|home|var|tmp|opt|etc|Volumes|private|Library|Applications)/[^\s\"',;)]+"
+)
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+
+
+def _project_id_pattern(project_id: str) -> Optional[re.Pattern]:
+    if not project_id or len(project_id) < 3:
+        return None
+    parts = [re.escape(part) for part in re.split(r"[-_]+", project_id) if part]
+    if not parts:
+        return None
+    return re.compile(r"[-_]".join(parts), flags=re.IGNORECASE)
 
 
 def _sanitize_paths(obj: Any, project_id: str) -> Any:
-    if isinstance(obj, str):
-        s = _ABS_PATH_RE.sub("<REDACTED_PATH>", obj)
-        if project_id and len(project_id) >= 3:
-            s = re.sub(re.escape(project_id), "<PROJECT>", s, flags=re.IGNORECASE)
-        return s
-    if isinstance(obj, dict):
-        return {k: _sanitize_paths(v, project_id) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [_sanitize_paths(i, project_id) for i in obj]
-    return obj
+    proj_re = _project_id_pattern(project_id)
+
+    def _walk(val: Any) -> Any:
+        if isinstance(val, str):
+            s = _ABS_PATH_RE.sub("<REDACTED_PATH>", val)
+            s = _EMAIL_RE.sub("<REDACTED_EMAIL>", s)
+            if proj_re is not None:
+                s = proj_re.sub("<PROJECT>", s)
+            return s
+        if isinstance(val, dict):
+            return {k: _walk(v) for k, v in val.items()}
+        if isinstance(val, list):
+            return [_walk(i) for i in val]
+        return val
+
+    return _walk(obj)
 
 
-def determine_validation_scope(improvement: Dict[str, Any]) -> str:
+def determine_validation_scope(
+    improvement: Dict[str, Any],
+    *,
+    post_fix_recurrence_count: int = 0,
+) -> str:
     """Deterministically classify validation level without overclaiming."""
     status = improvement.get("status")
     val = improvement.get("validation", {})
+    if post_fix_recurrence_count > 0:
+        return "regressed_observation"
     if status == "observed_effective" and val.get("real_world_observations"):
         return "locally_validated"
     if status == "regression_verified" and val.get("regression_evidence"):
@@ -64,7 +89,17 @@ def build_engineering_lesson(
     if not incidents:
         raise ValidationError(f"Improvement {improvement_id} has no resolvable motivating incidents.")
 
-    validation_scope = determine_validation_scope(imp)
+    all_incidents = store.list_incidents()
+    active_incidents = [
+        i for i in all_incidents if i.get("resolution_status") not in ("duplicate", "dismissed")
+    ]
+    incidents_by_id = {i["incident_id"]: i for i in all_incidents if i.get("incident_id")}
+    post_fix_recurrence_count = _count_post_fix_recurrences_for_imp(imp, active_incidents, incidents_by_id)
+
+    validation_scope = determine_validation_scope(
+        imp,
+        post_fix_recurrence_count=post_fix_recurrence_count,
+    )
     confidence = determine_confidence(validation_scope, len(incidents))
 
     # Gather original hypotheses, concepts, and taxonomy concerns/failure modes
@@ -112,7 +147,13 @@ def build_engineering_lesson(
     limitations = val.get("remaining_limitations") or imp.get("proposal", {}).get(
         "remaining_uncertainty", ""
     )
-    if validation_scope != "locally_validated":
+    if post_fix_recurrence_count > 0:
+        caveat = (
+            f"Post-implementation recurrence detected ({post_fix_recurrence_count} matching incident(s) "
+            f"after implementation); downgraded to project-specific observation."
+        )
+        limitations = f"{limitations} {caveat}".strip() if limitations else caveat
+    elif validation_scope != "locally_validated":
         caveat = (
             "Not yet locally validated across subsequent real-world coding sessions; "
             "treat as a project-specific observation rather than a generalized engineering lesson."

@@ -1,6 +1,6 @@
 ---
 name: observe
-description: Observe and capture meaningful coding-agent failures, human corrections, architectural corrections, verification gaps, repeated project knowledge, or recurring friction into project-local incident records. Use only for significant failure signals—never for ordinary TDD red tests, expected iteration errors, or routine command typos.
+description: Capture coding-agent workflow failures, human or architectural corrections, verification gaps, repeated repo knowledge, or recurring friction into project-local incident records. Never activate for ordinary TDD red tests, routine typos, urgent incidents, read-only reviews, or product AI agent runtime, design, or evaluation decisions.
 user-invocable: true
 ---
 
@@ -26,8 +26,8 @@ and reply concisely with the updated project-scoped status:
 ## When to Activate (and When NOT To)
 
 - **Respect project mode first**: If the session banner or `hil mode` reports `observe_mode=manual` or `off`, **do NOT auto-invoke** this skill.
-- **Activate** (when `observe_mode=auto` or explicitly invoked by the user) when a user reports a post-completion bug, corrects an architectural decision, flags tests passing despite broken behavior, repeats project-specific knowledge across sessions, or when recurring friction, context/compaction loss, or observable agent performance degradation causes significant rework.
-- **Do NOT activate** for ordinary TDD red tests, expected failing checks during active development, transient CLI typos, or speculative best-practice ideas. (Detailed rubric & taxonomy: `references/capture-criteria.md`.)
+- **Scope strictly to the coding-agent development workflow**: Activate (when `observe_mode=auto` or explicitly invoked by the user) when a coding agent produces a post-completion bug, receives an architectural/convention correction, passes tests despite broken behavior, repeats project-specific knowledge across sessions, or shows recurring friction, context/compaction loss, or observable agent performance degradation causing significant rework.
+- **Do NOT activate** for ordinary TDD red tests, expected failing checks during active development, transient CLI typos, speculative best-practice ideas, **decisions/bugs belonging to a product AI agent's own runtime/design/evaluation**, **urgent production incidents**, or **read-only review/audit sessions inspecting synthetic fixtures**. (Detailed rubric & taxonomy: `references/capture-criteria.md`.)
 
 ## Hard Guardrails
 

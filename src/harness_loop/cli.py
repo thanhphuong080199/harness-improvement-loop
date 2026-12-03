@@ -1157,10 +1157,11 @@ def _format_observe_additional_context(info: dict) -> str:
     if mode == "auto":
         return (
             f"Harness Improvement Loop project observe_mode=auto (ON) for '{pid}'. "
-            f"Auto-eligible observation is enabled for meaningful failures, human corrections, "
-            f"verification gaps, resource inefficiency, or observable agent degradation "
-            f"(never ordinary TDD red tests or routine typos). When auto-capturing without an explicit "
-            f"user request, pass `--invocation-source auto` to `hil capture`."
+            f"Auto-eligible observation is enabled ONLY for coding-agent development workflow "
+            f"failures, human corrections, verification gaps, resource inefficiency, or observable "
+            f"agent degradation (never ordinary TDD red tests, routine typos, product AI agent "
+            f"runtime/design/evaluation decisions, urgent incidents, or read-only reviews). "
+            f"When auto-capturing without an explicit user request, pass `--invocation-source auto` to `hil capture`."
         )
     if mode == "manual":
         return (
@@ -1475,9 +1476,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp_io.add_argument("--observation", action="append", required=True)
     sp_io.add_argument(
         "--verdict",
-        default="effective",
+        default="continue_observing",
         choices=[v for v in EFFECTIVENESS_VERDICTS if v not in ("pending", "rolled_back")],
-        help="Real-world evaluation verdict (default: effective; use continue_observing/insufficient_evidence/ineffective/adapted/removed when appropriate)",
+        help="Real-world evaluation verdict (default: continue_observing; pass --verdict effective explicitly once multi-session evidence holds)",
     )
     sp_io.add_argument(
         "--cost-impact",

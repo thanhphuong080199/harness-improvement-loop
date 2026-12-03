@@ -618,6 +618,95 @@ class TestHarnessImprovementLoop(unittest.TestCase):
         self.assertFalse((self.repo / "AGENTS.md").exists())
         self.assertFalse((self.repo / ".claude" / "skills" / "observe").exists())
 
+    # Scenario 15: Coexistence rollback preserves sibling blocks, install writes .gitignore,
+    # and export-lesson downgrades regressed improvements & redacts path/name/email variants
+    def test_15_coexistence_rollback_and_export_guards(self) -> None:
+        sibling_block = "# >>> personal-harness-mentor >>>\nProduct agent mentorship.\n# <<< personal-harness-mentor <<<\n"
+        (self.repo / "AGENTS.md").write_text("# Base\n" + sibling_block, encoding="utf-8")
+        applied = install_into_project(self.repo, ["codex"], preview=False, hil_cmd="hil")
+        self.assertTrue((self.repo / ".harness-loop" / ".gitignore").is_file())
+        # Simulate sibling tool rolling back its own block before HIL rolls back
+        after_sibling_rb = (self.repo / "AGENTS.md").read_text(encoding="utf-8").replace(sibling_block, "")
+        (self.repo / "AGENTS.md").write_text(after_sibling_rb, encoding="utf-8")
+        rollback_installation(self.repo, applied["backup_id"])
+        final_agents = (self.repo / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertNotIn("personal-harness-mentor", final_agents)
+        self.assertNotIn("<!-- HIL:BEGIN -->", final_agents)
+        self.assertIn("# Base", final_agents)
+
+        # Export-lesson downgrades when post-fix recurrence exists and redacts /Volumes, underscore variants & emails
+        inc1, _ = self.store.save_incident(
+            new_incident(
+                project_id="sample-service",
+                coding_agent="codex",
+                trigger="human_review",
+                category="verification_gap",
+                user_reported_symptom="Skipped crash test in /Volumes/Work/sample_service",
+                expected_behavior="Run crash test",
+                actual_behavior="Omitted crash test (flagged by dev@corp.internal)",
+                failure_modes=["custom:missing_crash_test"],
+            )
+        )
+        imp = self.store.save_improvement(
+            new_improvement(
+                project_id="sample-service",
+                motivating_incidents=[inc1["incident_id"]],
+                outcome_type="improve_existing_capability",
+                intervention_type="targeted_verification_workflow",
+                original_problem="Missing crash test in /Volumes/Work/sample_service (owner dev@corp.internal)",
+                baseline_evidence=[inc1["incident_id"]],
+                simpler_alternatives=["PR checklist"],
+                intervention="Add make test-crash",
+                expected_outcome="Zero skipped crash tests",
+                verification_procedure="make test-crash",
+                rollback_criteria="Remove target",
+            )
+        )
+        _run_hil(["improve", "decide", imp["improvement_id"], "--root", str(self.repo), "--decision", "approved"])
+        _run_hil(["improve", "mark-implemented", imp["improvement_id"], "--root", str(self.repo)])
+        _run_hil(
+            [
+                "improve", "verify-regression", imp["improvement_id"],
+                "--root", str(self.repo), "--evidence", "ok", "--results", "ok",
+            ]
+        )
+        # Default verdict of `improve observe` must NOT auto-promote to observed_effective
+        r_def = _run_hil(
+            [
+                "improve", "observe", imp["improvement_id"],
+                "--root", str(self.repo), "--observation", "1 session", "--json",
+            ]
+        )
+        self.assertEqual(r_def.returncode, 0, r_def.stderr)
+        self.assertEqual(json.loads(r_def.stdout)["status"], "regression_verified")
+
+        # Explicitly mark effective, then record a post-fix recurrence -> export must downgrade!
+        _run_hil(
+            [
+                "improve", "observe", imp["improvement_id"],
+                "--root", str(self.repo), "--observation", "3 sessions", "--verdict", "effective",
+            ]
+        )
+        rec2 = new_incident(
+            project_id="sample-service",
+            coding_agent="codex",
+            trigger="human_review",
+            category="verification_gap",
+            user_reported_symptom="Skipped crash test again after fix",
+            expected_behavior="Run crash test",
+            actual_behavior="Omitted crash test",
+            failure_modes=["custom:missing_crash_test"],
+        )
+        rec2["timestamp"] = "2099-01-01T10:00:00Z"
+        self.store.save_incident(rec2, force_new=True)
+        lesson = build_engineering_lesson(self.store, imp["improvement_id"], sanitize=True)
+        self.assertEqual(lesson["validation_scope"], "regressed_observation")
+        self.assertEqual(lesson["lesson_scope"], "project_specific_observation")
+        self.assertEqual(lesson["confidence"], "low")
+        self.assertNotIn("/Volumes/Work", lesson["engineering_problem"])
+        self.assertNotIn("sample_service", lesson["engineering_problem"])
+        self.assertNotIn("dev@corp.internal", lesson["engineering_problem"])
+
     # Scenario 14: End-to-end CLI invocation & overhead measurement
     def test_14_cli_end_to_end_and_overhead_measurement(self) -> None:
         r_init = _run_hil(["init", "--root", str(self.repo), "--json"])

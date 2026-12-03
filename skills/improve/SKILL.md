@@ -63,7 +63,8 @@ Resolve the CLI as `"${CLAUDE_PLUGIN_ROOT}/bin/hil"` in Claude Code plugin sessi
 5. **Stage 2 validation (later, after real subsequent sessions)**:
    ```bash
    "${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" improve observe <IMP-ID> \
-     --observation "<observed impact across subsequent sessions>"
+     --observation "<observed impact across subsequent sessions>" \
+     --verdict <continue_observing|effective|partially_effective|ineffective|harmful|adapted|removed>
    ```
 6. **Optional Harness Lab export**:
    ```bash

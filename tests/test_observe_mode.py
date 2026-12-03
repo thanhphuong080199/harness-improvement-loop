@@ -84,6 +84,9 @@ class TestProjectObserveModeAndSessionStart(unittest.TestCase):
         self.assertIn("alpha-app", hook_out["systemMessage"])
         self.assertEqual(hook_out["hookSpecificOutput"]["hookEventName"], "SessionStart")
         self.assertIn("observe_mode=auto", hook_out["hookSpecificOutput"]["additionalContext"])
+        self.assertIn("coding-agent development workflow", hook_out["hookSpecificOutput"]["additionalContext"])
+        self.assertIn("product AI agent", hook_out["hookSpecificOutput"]["additionalContext"])
+        self.assertIn("urgent incidents", hook_out["hookSpecificOutput"]["additionalContext"])
         # SessionStart hook is read-only and must NOT create `.harness-loop/`
         self.assertFalse((self.repo / ".harness-loop").exists())
 

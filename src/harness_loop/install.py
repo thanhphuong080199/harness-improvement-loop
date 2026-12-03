@@ -11,11 +11,12 @@ import shutil
 from typing import Any, Dict, List, Optional
 
 from .audit import MARKER_BEGIN, MARKER_END, _extract_frontmatter_bytes
-from .store import STORE_DIR_NAME, inspect_workspace
+from .store import STORE_DIR_NAME, STORE_GITIGNORE_CONTENT, inspect_workspace
 
 PLUGIN_NAME = "harness-improvement-loop"
 SKILL_NAMES = ("observe", "audit", "improve", "inventory")
 SUPPORTED_PROVIDERS = ("claude", "codex", "gemini")
+INSTRUCTION_DOC_NAMES = frozenset(("CLAUDE.md", "AGENTS.md", "GEMINI.md"))
 
 
 def repo_source_root() -> Path:
@@ -46,14 +47,41 @@ def render_routing_snippet(provider: str, hil_cmd: str) -> str:
     return (
         f"{MARKER_BEGIN}\n"
         "## Harness Improvement Loop (On-Demand)\n"
-        f"- Primary development comes first. Only on meaningful failures, human corrections, "
-        f"or verification gaps (never ordinary TDD red tests), capture an incident via `{hil_cmd} capture` "
+        f"- Primary development comes first. Only on meaningful coding-agent workflow failures, "
+        f"human corrections, or verification gaps (never TDD red tests, product AI agent runtime/design, "
+        f"urgent incidents, or read-only reviews), capture via `{hil_cmd} capture` "
         f"(skills: {manual_triggers}).\n"
-        f"- Never auto-run audits on incidents and never inject `.harness-loop/` history upfront; "
+        f"- Never auto-run audits or inject `.harness-loop/` history upfront; "
         f"run `{hil_cmd} audit` only when explicitly requested.\n"
         "- Never modify global instructions, skills, or workflows without explicit user approval.\n"
         f"{MARKER_END}\n"
     )
+
+
+def _strip_fenced_block(text: str) -> Optional[str]:
+    """Remove a single HIL fenced block while preserving all surrounding content."""
+    if MARKER_BEGIN not in text or MARKER_END not in text:
+        return None
+    if text.count(MARKER_BEGIN) != 1 or text.count(MARKER_END) != 1:
+        return None
+    pattern = re.compile(
+        r"\n?" + re.escape(MARKER_BEGIN) + r".*?" + re.escape(MARKER_END) + r"\n?",
+        flags=re.DOTALL,
+    )
+    match = pattern.search(text)
+    if not match:
+        return None
+    before = text[: match.start()]
+    after = text[match.end() :]
+    if before and after:
+        if not before.endswith("\n") and not after.startswith("\n"):
+            return before + "\n" + after
+        return before + after
+    if before:
+        return before.rstrip("\n") + "\n" if before.strip() else ""
+    if after:
+        return after.lstrip("\n")
+    return ""
 
 
 def _patch_fenced_block(existing_text: str, block: str) -> str:
@@ -179,6 +207,9 @@ def install_into_project(
     backup_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     backup_dir = target / STORE_DIR_NAME / ".backups" / backup_id
     backup_dir.mkdir(parents=True, exist_ok=True)
+    gitignore_path = target / STORE_DIR_NAME / ".gitignore"
+    if not gitignore_path.exists():
+        gitignore_path.write_text(STORE_GITIGNORE_CONTENT, encoding="utf-8")
 
     manifest: Dict[str, Any] = {
         "backup_id": backup_id,
@@ -261,6 +292,18 @@ def rollback_installation(target_root: Path, backup_id: str) -> Dict[str, Any]:
 
     for rel in manifest.get("created_paths", []):
         p = target / rel
+        if rel in INSTRUCTION_DOC_NAMES and p.is_file() and not p.is_symlink():
+            current = p.read_text(encoding="utf-8")
+            stripped = _strip_fenced_block(current)
+            if stripped is None:
+                # Marker already absent; preserve external content instead of deleting the file
+                if current.strip():
+                    restored.append(rel)
+                    continue
+            elif stripped.strip():
+                p.write_text(stripped, encoding="utf-8")
+                restored.append(rel)
+                continue
         if p.is_symlink() or p.is_file():
             p.unlink()
             removed.append(rel)
@@ -274,8 +317,24 @@ def rollback_installation(target_root: Path, backup_id: str) -> Dict[str, Any]:
         kind = item["kind"]
         if kind == "file":
             bkp = backup_dir / item["backup_subpath"]
-            shutil.copy2(bkp, dest)
-            restored.append(rel)
+            if rel in INSTRUCTION_DOC_NAMES and dest.is_file() and not dest.is_symlink():
+                current = dest.read_text(encoding="utf-8")
+                bkp_text = bkp.read_text(encoding="utf-8")
+                stripped = _strip_fenced_block(current)
+                if stripped is None:
+                    # HIL block already removed; keep external edits intact
+                    restored.append(rel)
+                    continue
+                if stripped == bkp_text or stripped.rstrip("\n") == bkp_text.rstrip("\n"):
+                    shutil.copy2(bkp, dest)
+                else:
+                    # External edits occurred after install (e.g., another tool added/removed a block);
+                    # strip only HIL's fenced block so sibling blocks are neither clobbered nor resurrected.
+                    dest.write_text(stripped, encoding="utf-8")
+                restored.append(rel)
+            else:
+                shutil.copy2(bkp, dest)
+                restored.append(rel)
         elif kind == "symlink":
             if dest.is_symlink() or dest.is_file():
                 dest.unlink()

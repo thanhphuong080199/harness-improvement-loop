@@ -1202,6 +1202,32 @@ def measure_overhead(project_root: Path, skills_root: Optional[Path] = None) -> 
             total_l2_bytes += fm["total_bytes"]
             total_l3_bytes += ref_bytes
 
+    session_start_hook: Optional[Dict[str, Any]] = None
+    if skills_root and (skills_root.parent / "hooks" / "hooks.json").is_file():
+        sample_pid = ProjectStore(root).get_project_id()
+        # Mirrors cli._format_observe_status_line / _format_observe_additional_context for default auto mode
+        sample_banner = (
+            f"[harness-improvement-loop] observe: ON (auto) — project: {sample_pid} "
+            f"(toggle: /harness-improvement-loop:observe off|manual|on)"
+        )
+        sample_ctx = (
+            f"Harness Improvement Loop project observe_mode=auto (ON) for '{sample_pid}'. "
+            f"Auto-eligible observation is enabled ONLY for coding-agent development workflow "
+            f"failures, human corrections, verification gaps, resource inefficiency, or observable "
+            f"agent degradation (never ordinary TDD red tests, routine typos, product AI agent "
+            f"runtime/design/evaluation decisions, urgent incidents, or read-only reviews). "
+            f"When auto-capturing without an explicit user request, pass `--invocation-source auto` to `hil capture`."
+        )
+        banner_bytes = len(sample_banner.encode("utf-8"))
+        ctx_bytes = len(sample_ctx.encode("utf-8"))
+        session_start_hook = {
+            "event": "SessionStart",
+            "system_message_bytes": banner_bytes,
+            "additional_context_bytes": ctx_bytes,
+            "additional_context_estimated_tokens_heuristic": round(ctx_bytes / 4),
+            "note": "Injected by Claude Code plugin SessionStart hook on startup/resume/clear/compact.",
+        }
+
     return {
         "measurement_note": (
             "Bytes and line counts are measured directly from disk. "
@@ -1211,6 +1237,7 @@ def measure_overhead(project_root: Path, skills_root: Optional[Path] = None) -> 
         "always_loaded_total_bytes": always_loaded_total_bytes,
         "hil_routing_total_bytes": hil_routing_total_bytes,
         "hil_routing_estimated_tokens_heuristic": round(hil_routing_total_bytes / 4),
+        "session_start_hook": session_start_hook,
         "plugin_skills_progressive_disclosure": {
             "skills_root": str(skills_root) if skills_root else None,
             "skill_count": len(plugin_skills),

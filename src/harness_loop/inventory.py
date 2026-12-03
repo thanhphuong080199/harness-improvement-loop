@@ -786,6 +786,7 @@ def _discover_user_level_capabilities(user_home: Path) -> Tuple[List[Dict[str, A
 
     user_instrs = [
         (".claude/CLAUDE.md", "User-level global Claude Code instructions.", ["claude-code"]),
+        (".codex/AGENTS.override.md", "User-level high-precedence OpenAI Codex override instructions.", ["codex"]),
         (".codex/AGENTS.md", "User-level global OpenAI Codex instructions.", ["codex"]),
         (".gemini/GEMINI.md", "User-level global Gemini CLI instructions.", ["gemini"]),
     ]
@@ -824,6 +825,7 @@ def _discover_user_level_capabilities(user_home: Path) -> Tuple[List[Dict[str, A
 
     user_skill_roots = [
         (".claude/skills", ["claude-code"]),
+        (".codex/skills", ["codex"]),
         (".agents/skills", ["codex", "gemini"]),
         (".gemini/skills", ["gemini"]),
     ]
