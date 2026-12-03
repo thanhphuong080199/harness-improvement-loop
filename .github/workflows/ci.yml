@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.11", "3.13"]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Validate JSON manifests
+        run: |
+          python3 -m json.tool .claude-plugin/plugin.json > /dev/null
+          python3 -m json.tool .claude-plugin/marketplace.json > /dev/null
+          python3 -m json.tool hooks/hooks.json > /dev/null
+
+      - name: Run unit test suite
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Verify CLI health and startup overhead budget
+        run: |
+          ./bin/hil --version
+          ./bin/hil doctor --target .
+          python3 -c '
+          import json, subprocess, sys
+          out = subprocess.check_output(["./bin/hil", "measure", "--target", "."], text=True)
+          data = json.loads(out)
+          l1 = data["plugin_skills_progressive_disclosure"]["auto_eligible_level1_bytes"]
+          print(f"auto_eligible_level1_bytes={l1}")
+          if l1 > 500:
+              sys.exit(f"Startup L1 auto-eligible overhead exceeded budget: {l1} > 500 bytes")
+          '

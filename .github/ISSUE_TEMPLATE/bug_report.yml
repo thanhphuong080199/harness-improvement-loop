@@ -1,0 +1,76 @@
+name: Bug Report
+description: Report a bug in bin/hil, skills, hooks, plugin packaging, or metrics.
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please check [SECURITY.md](https://github.com/thanhphuong080199/harness-improvement-loop/blob/main/SECURITY.md) first — do **not** report security vulnerabilities in public issues.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug.
+      placeholder: Describe what went wrong...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area
+      description: Which part of harness-improvement-loop is affected?
+      multiple: true
+      options:
+        - CLI (`bin/hil` / `src/harness_loop`)
+        - Skills (`observe`, `inventory`, `audit`, `improve`)
+        - Hooks (`SessionStart`)
+        - Claude Code plugin packaging
+        - Codex / Gemini installer & rollback
+        - Metrics / impact / recall
+        - Taxonomy / documentation
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      description: Commands, inputs, or steps needed to reproduce the issue.
+      placeholder: |
+        1. Run `./bin/hil ...`
+        2. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. Actual Behavior
+      description: What did you expect to happen, and what happened instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Python version, and agent CLI version (if applicable).
+      placeholder: |
+        - OS: macOS / Linux / Windows
+        - Python: 3.x.x
+        - Agent CLI (if relevant): Claude Code / Codex / Gemini CLI + version
+        - HIL version / commit:
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Command Output
+      description: Paste any relevant command output (please redact secrets or private paths).
+      render: shell
+    validations:
+      required: false

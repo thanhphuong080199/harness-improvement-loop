@@ -9,10 +9,12 @@
 *A lightweight, evidence-driven loop that evolves each repository's AI development harness from real failures, human corrections, resource waste, and observable agent degradation.*
 
 [![Version](https://img.shields.io/badge/version-0.4.0-111827?style=flat-square)](.claude-plugin/plugin.json)
+[![CI](https://github.com/thanhphuong080199/harness-improvement-loop/actions/workflows/ci.yml/badge.svg)](https://github.com/thanhphuong080199/harness-improvement-loop/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-0284c7?style=flat-square)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.9%2B%20stdlib-2563eb?style=flat-square)](#)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-16a34a?style=flat-square)](#)
 [![Startup Overhead](https://img.shields.io/badge/startup%20L1-392%20B%20(~98%20tok)-0f766e?style=flat-square)](#measured-context-overhead)
-[![Tests](https://img.shields.io/badge/tests-71%2F71%20passing-16a34a?style=flat-square)](#verification)
+[![Tests](https://img.shields.io/badge/tests-72%2F72%20passing-16a34a?style=flat-square)](#verification)
 [![Agents](https://img.shields.io/badge/works%20with-Claude%20Code%20%7C%20Codex%20%7C%20Gemini-7c3aed?style=flat-square)](#installation)
 
 [Installation](#installation) · [Modes](#project-scoped-modes) · [How It Works](#how-it-works) · [Evaluate Effectiveness](#evaluating-effectiveness) · [Taxonomy](#concern--failure-mode-taxonomy) · [Guardrails](#deterministic-guardrails) · [Docs](#documentation)
@@ -290,8 +292,8 @@ Instead of relying solely on prompt compliance, `bin/hil` enforces key invariant
 /usr/bin/python3 -m unittest discover -s tests -v
 ```
 
-- **71 / 71 tests pass** on macOS built-in Python `3.9.6`:
-  - [`tests/test_harness_loop.py`](tests/test_harness_loop.py) — 14 core incident, deduplication, epistemic, approval, redaction, and CLI end-to-end tests.
+- **72 / 72 tests pass** on macOS built-in Python `3.9.6`:
+  - [`tests/test_harness_loop.py`](tests/test_harness_loop.py) — 15 core incident, deduplication, epistemic, approval, redaction, rollback/export-guard, and CLI end-to-end tests.
   - [`tests/test_claude_plugin.py`](tests/test_claude_plugin.py) — 8 native plugin packaging, real `claude 2.1.89` lifecycle (`validate`, `marketplace add`, `install`, `disable`, `enable`, `update`, `uninstall`), worktree resolution, lazy init, and coexistence tests.
   - [`tests/test_inventory.py`](tests/test_inventory.py) — 8 Initial Harness Inventory baseline, stable-ID refresh, secret safety, and audit-linking tests.
   - [`tests/test_resource_management.py`](tests/test_resource_management.py) — 5 AI resource discovery, epistemic metric separation, value-vs-cost, and optimization policy tests.
@@ -316,3 +318,12 @@ Instead of relying solely on prompt compliance, `bin/hil` enforces key invariant
 | [docs/research-summary.md](docs/research-summary.md) | Pre-implementation research across Claude Code, Codex, and Gemini CLI + rejected alternatives. |
 | [docs/harness-lab-export-boundary.md](docs/harness-lab-export-boundary.md) | Sanitized lesson export schema for future Harness Lab integration. |
 | [docs/live-trial-protocol.md](docs/live-trial-protocol.md) | Hands-on protocol for testing auto-activation and side-by-side plugin coexistence. |
+
+---
+
+## Contributing & License
+
+- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, design invariants, and pull request guidelines.
+- **Code of Conduct:** Participation is governed by the [Code of Conduct](CODE_OF_CONDUCT.md).
+- **Security:** Please report vulnerabilities privately following [SECURITY.md](SECURITY.md).
+- **License:** Released under the [MIT License](LICENSE).

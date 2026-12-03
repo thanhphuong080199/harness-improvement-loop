@@ -1,0 +1,55 @@
+name: Feature Request
+description: Propose a new capability, taxonomy refinement, guardrail, or workflow improvement.
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before proposing a new feature, please keep our core principles in mind: zero external runtime dependencies (Python 3.9+ stdlib), minimal startup context overhead, and the smallest-intervention ladder.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What recurring coding-agent failure, workflow gap, or limitation does this solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the smallest effective change you have in mind.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: providers
+    attributes:
+      label: Target Providers
+      description: Which coding-agent environments does this apply to?
+      multiple: true
+      options:
+        - All (provider-agnostic CLI / core)
+        - Claude Code
+        - OpenAI Codex
+        - Gemini CLI
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: What simpler workarounds or existing commands/mechanisms did you consider?
+    validations:
+      required: false
+
+  - type: textarea
+    id: tradeoffs
+    attributes:
+      label: Context Overhead & Privacy Impact
+      description: Does this affect startup context size (`hil measure`), `.harness-loop/` storage privacy, or backward compatibility?
+    validations:
+      required: false
