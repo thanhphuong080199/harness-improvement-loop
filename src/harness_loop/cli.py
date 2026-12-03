@@ -439,13 +439,22 @@ def _cmd_show(args: argparse.Namespace) -> int:
     elif args.record_id.startswith("TSK-"):
         _print_json(store.get_task(args.record_id))
     elif args.record_id.startswith("OBS-"):
-        path = store.feedback_path(args.record_id)
-        if not path.is_file():
-            raise StoreError(f"Feedback record not found: {args.record_id}")
-        _print_json(json.loads(path.read_text(encoding="utf-8")))
+        _print_json(store.get_observer_feedback(args.record_id))
+    elif args.record_id.startswith("LES-"):
+        _print_json(store.get_lesson(args.record_id))
+    elif args.record_id.startswith("CAP-"):
+        inv = load_inventory(store)
+        if inv is None:
+            raise StoreError("No Harness Inventory found. Run `hil inventory init` first.")
+        for cap in inv.get("capabilities", []):
+            if cap.get("capability_id") == args.record_id:
+                _print_json(cap)
+                return 0
+        raise StoreError(f"Capability not found: {args.record_id}")
     else:
         raise StoreError(
-            f"Unrecognized ID prefix: {args.record_id} (expected INC-..., IMP-..., TSK-..., or OBS-...)"
+            f"Unrecognized ID prefix: {args.record_id} "
+            f"(expected INC-..., IMP-..., TSK-..., OBS-..., LES-..., or CAP-...)"
         )
     return 0
 
@@ -974,11 +983,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         )
         for prov, info in report["providers"].items():
             fd = info["file_discovery"]
+            note = f" | note: {fd['native_plugin_note']}" if fd.get("native_plugin_note") else ""
             print(
                 f"  [{prov}] file_discovery={fd['status']} "
                 f"(skills={fd['skills_valid']}, routing={fd['routing_snippet_present']}) | "
                 f"activation={info['automatic_activation']['status']} "
-                f"(fallback: {info['automatic_activation']['manual_fallback']})"
+                f"(fallback: {info['automatic_activation']['manual_fallback']}){note}"
             )
     return 0
 
@@ -1374,7 +1384,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp_list.set_defaults(func=_cmd_list)
 
     # show
-    sp_show = sub.add_parser("show", help="Show full JSON record for an incident or improvement ID")
+    sp_show = sub.add_parser(
+        "show",
+        help="Show full JSON record for an INC/IMP/TSK/OBS/LES/CAP ID",
+    )
     sp_show.add_argument("record_id")
     sp_show.add_argument("--root")
     sp_show.set_defaults(func=_cmd_show)

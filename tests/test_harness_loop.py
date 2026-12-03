@@ -757,6 +757,73 @@ class TestHarnessImprovementLoop(unittest.TestCase):
         self.assertEqual(psd["skill_count"], 4)
         self.assertLess(psd["auto_eligible_level1_bytes"], 500)
 
+    # Scenario 16: `hil show` supports LES/CAP IDs, path-traversal IDs are blocked, backups don't collide, doctor clarifies native plugin
+    def test_16_show_les_cap_id_safety_unique_backups_and_doctor_note(self) -> None:
+        # 1. `hil show` works for CAP-* from inventory and LES-* from saved lessons
+        (self.repo / "CLAUDE.md").write_text("# Instructions\n", encoding="utf-8")
+        r_inv = _run_hil(["inventory", "init", "--root", str(self.repo), "--json"])
+        self.assertEqual(r_inv.returncode, 0, r_inv.stderr)
+        inv_payload = json.loads(r_inv.stdout)
+        caps = inv_payload.get("capabilities") or inv_payload.get("inventory", {}).get("capabilities", [])
+        self.assertTrue(caps)
+        cap_id = caps[0]["capability_id"]
+
+        r_show_cap = _run_hil(["show", cap_id, "--root", str(self.repo)])
+        self.assertEqual(r_show_cap.returncode, 0, r_show_cap.stderr)
+        self.assertEqual(json.loads(r_show_cap.stdout)["capability_id"], cap_id)
+
+        inc, _ = self.store.save_incident(
+            new_incident(
+                project_id="sample-service",
+                coding_agent="claude-code",
+                trigger="user_reported_runtime_bug",
+                category="verification_gap",
+                user_reported_symptom="Endpoint crash not covered by unit tests",
+                expected_behavior="HTTP 200",
+                actual_behavior="HTTP 500",
+            )
+        )
+        imp = new_improvement(
+            project_id="sample-service",
+            motivating_incidents=[inc["incident_id"]],
+            outcome_type="add_new_capability",
+            intervention_type="regression_test",
+            original_problem="Endpoint crash not covered by test",
+            baseline_evidence=[inc["incident_id"]],
+            intervention="Add regression test",
+            expected_outcome="Catch regression in CI",
+            verification_procedure="Run pytest",
+            rollback_criteria="Revert if flaky",
+        )
+        self.store.save_improvement(imp)
+        lesson = build_engineering_lesson(self.store, imp["improvement_id"], sanitize=True)
+        self.store.save_lesson(lesson)
+
+        r_show_les = _run_hil(["show", lesson["lesson_id"], "--root", str(self.repo)])
+        self.assertEqual(r_show_les.returncode, 0, r_show_les.stderr)
+        self.assertEqual(json.loads(r_show_les.stdout)["lesson_id"], lesson["lesson_id"])
+
+        # 2. Path traversal record/backup IDs are rejected
+        with self.assertRaises(ValidationError):
+            self.store.incident_path("INC-/../project")
+        with self.assertRaises(ValidationError):
+            self.store.lesson_path("LES-..\\escape")
+        with self.assertRaises(ValueError):
+            rollback_installation(self.repo, "../escape")
+
+        # 3. Consecutive installs within the same second create distinct backup IDs
+        first = install_into_project(self.repo, ["codex"], preview=False, hil_cmd="hil")
+        second = install_into_project(self.repo, ["codex"], preview=False, hil_cmd="hil")
+        self.assertNotEqual(first["backup_id"], second["backup_id"])
+
+        # 4. Doctor clarifies that project-local `.claude/skills` is optional when using native Claude Code plugin
+        doc = run_doctor(self.repo)
+        self.assertEqual(doc["providers"]["claude"]["file_discovery"]["status"], "incomplete")
+        self.assertIn(
+            "native Claude Code plugin",
+            doc["providers"]["claude"]["file_discovery"].get("native_plugin_note", ""),
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 from typing import Any, Dict, List, Optional
 
@@ -204,7 +205,7 @@ def install_into_project(
         }
 
     target = Path(plan["target_root"])
-    backup_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    backup_id = f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}"
     backup_dir = target / STORE_DIR_NAME / ".backups" / backup_id
     backup_dir.mkdir(parents=True, exist_ok=True)
     gitignore_path = target / STORE_DIR_NAME / ".gitignore"
@@ -280,6 +281,15 @@ def install_into_project(
 
 def rollback_installation(target_root: Path, backup_id: str) -> Dict[str, Any]:
     """Restore backed-up files and remove newly created install artifacts."""
+    if (
+        not isinstance(backup_id, str)
+        or not backup_id.strip()
+        or "/" in backup_id
+        or "\\" in backup_id
+        or ".." in backup_id
+        or "\x00" in backup_id
+    ):
+        raise ValueError(f"Invalid backup ID: {backup_id!r}")
     target = target_root.resolve()
     backup_dir = target / STORE_DIR_NAME / ".backups" / backup_id
     manifest_path = backup_dir / "manifest.json"
@@ -484,7 +494,7 @@ def run_doctor(target_root: Path) -> Dict[str, Any]:
             has_routing = MARKER_BEGIN in raw and MARKER_END in raw
 
         file_discovery_ok = all_skills_present and has_routing
-        checks[prov] = {
+        entry: Dict[str, Any] = {
             "file_discovery": {
                 "status": "pass" if file_discovery_ok else "incomplete",
                 "skills_base": skills_base,
@@ -502,6 +512,12 @@ def run_doctor(target_root: Path) -> Dict[str, Any]:
                 "note": "Deterministic checks confirm file discovery only; verify actual agent behavior via live trials.",
             },
         }
+        if prov == "claude" and not file_discovery_ok:
+            entry["file_discovery"]["native_plugin_note"] = (
+                "Project-local .claude/skills and CLAUDE.md routing are optional when using "
+                "the native Claude Code plugin."
+            )
+        checks[prov] = entry
 
     return {
         "target_root": str(target),
