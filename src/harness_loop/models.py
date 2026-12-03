@@ -270,7 +270,7 @@ def utc_now_iso() -> str:
 
 def generate_id(prefix: str) -> str:
     day = datetime.now(timezone.utc).strftime("%Y%m%d")
-    suffix = secrets.token_hex(2)
+    suffix = secrets.token_hex(4)
     return f"{prefix}-{day}-{suffix}"
 
 
