@@ -5,7 +5,7 @@
 ```text
 Normal Coding Session (Claude Code / Codex / Gemini)
    │
-   ├─ Always-loaded context: ~584 B routing snippet + ~406 B Level-1 skill frontmatter
+   ├─ Always-loaded context: 392 B auto-eligible Level-1 skill frontmatter (+ 515 B SessionStart additionalContext in Claude plugin mode, or ~603 B AGENTS.md routing snippet for Codex/Gemini)
    │
    ├─ Failure / Human Correction (non-TDD)
    │     └─► On-demand Skill (Level 2) ─► `hil capture` / `hil append`
@@ -38,7 +38,7 @@ Normal Coding Session (Claude Code / Codex / Gemini)
 - **Worktree storage policy**: When invoked from a linked Git worktree (or a nested subdirectory inside one, such as `claude -w` or Superpowers worktrees), `resolve_project_root()` inspects `.git` (`gitdir:` + `commondir`) and resolves to the **primary repository root** (`workspace_kind = "git_worktree_shared"`). All linked worktrees of a repository therefore share ONE canonical `.harness-loop/` store, and incidents captured in a temporary worktree survive `git worktree remove`. For worktrees attached to a bare repository (no primary working tree), resolution falls back safely to the worktree root (`git_worktree_bare_fallback`).
 - **True lazy initialization & privacy by default**: `.harness-loop/` is created only when the first valid, secret-free incident is actually persisted (never on read-only commands or blocked captures). On initialization, `ProjectStore.init()` writes `<project_root>/.harness-loop/.gitignore` containing `*`, keeping raw incidents, improvements, metadata, locks, and backups completely excluded from Git across every repository without modifying the repo's root `.gitignore`.
 - **Intentional versioning of sanitized artifacts**: Reusable sanitized lessons can be exported explicitly to a git-tracked path via `hil export-lesson <IMP-ID> --out <tracked-path>` (which blocks `--no-sanitize` to prevent accidental leakage).
-- **Concurrency**: Advisory exclusive file locking (`fcntl.flock`) on `.harness-loop/.lock` guards read-check-write operations across concurrent terminal sessions in the same repo; random 4-hex ID suffixes (`INC-YYYYMMDD-a1b2`) avoid ID collisions.
+- **Concurrency**: Advisory exclusive file locking (`fcntl.flock`) on `.harness-loop/.lock` guards read-check-write operations across concurrent terminal sessions in the same repo; random 8-hex ID suffixes (`INC-YYYYMMDD-a1b2c3d4`) avoid same-day ID collisions.
 - **Deduplication**: Deterministic token Jaccard similarity + `affected_components` overlap + `category` boost prevents duplicate incident records unless `--force-new` is explicitly passed (in which case top matches are cross-linked in `links.related_incidents`).
 - **Schema evolution**: Every file carries `"schema_version": "1.0"` so future versions can migrate incrementally without breaking old records.
 
@@ -77,6 +77,5 @@ Each future extension fits cleanly around `.harness-loop/*.json` without rewriti
 2. **Provider-specific usage/quota collection** (optional on-demand import from native provider summaries once official non-invasive interfaces stabilize — never accessing auth secrets or running continuous background telemetry).
 3. **Execution trace attachment references** (linking compact pointers to local session logs rather than copying transcripts).
 4. **Optional semantic failure clustering** (only when a project accumulates 30+ incidents and lexical clustering misses recurrences).
-5. **Recurrence & rework metrics report** (`hil metrics` summarizing incident rate per month and rollback rate once real multi-week data exists).
-6. **Cross-project pattern promotion & Harness Lab import adapter** (consuming `.harness-loop/lessons/LES-*.json` records once 5+ locally validated lessons exist).
-7. **Lightweight harness benchmarks** (replaying historical incident regression scenarios when comparing model or harness revisions).
+5. **Cross-project pattern promotion & Harness Lab import adapter** (consuming `.harness-loop/lessons/LES-*.json` records once 5+ locally validated lessons exist).
+6. **Lightweight harness benchmarks** (replaying historical incident regression scenarios when comparing model or harness revisions).

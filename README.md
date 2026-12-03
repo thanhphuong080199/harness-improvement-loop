@@ -14,7 +14,7 @@
 [![Python](https://img.shields.io/badge/python-3.9%2B%20stdlib-2563eb?style=flat-square)](#)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-16a34a?style=flat-square)](#)
 [![Startup Overhead](https://img.shields.io/badge/startup%20L1-392%20B%20(~98%20tok)-0f766e?style=flat-square)](#measured-context-overhead)
-[![Tests](https://img.shields.io/badge/tests-72%2F72%20passing-16a34a?style=flat-square)](#verification)
+[![Tests](https://img.shields.io/badge/tests-74%2F74%20passing-16a34a?style=flat-square)](#verification)
 [![Agents](https://img.shields.io/badge/works%20with-Claude%20Code%20%7C%20Codex%20%7C%20Gemini-7c3aed?style=flat-square)](#installation)
 
 [Installation](#installation) · [Modes](#project-scoped-modes) · [How It Works](#how-it-works) · [Evaluate Effectiveness](#evaluating-effectiveness) · [Taxonomy](#concern--failure-mode-taxonomy) · [Guardrails](#deterministic-guardrails) · [Docs](#documentation)
@@ -48,7 +48,7 @@ $ claude
 
 ## Installation
 
-Zero runtime dependencies. Pure Python 3.9+ standard library — no databases, no background daemons, no MCP servers, no per-tool hooks.
+Zero runtime dependencies. Pure Python 3.9+ standard library on **macOS, Linux, and WSL** (uses POSIX `fcntl` advisory file locking) — no databases, no background daemons, no MCP servers, no per-tool hooks.
 
 ### Claude Code (Native Plugin — Recommended)
 
@@ -259,9 +259,10 @@ Instead of relying solely on prompt compliance, `bin/hil` enforces key invariant
 | Context Tier | Measured Size | Heuristic Tokens | When Loaded |
 | :--- | ---: | ---: | :--- |
 | Auto-eligible Level-1 (`observe` frontmatter) | **392 B** | **~98** | Startup (auto-selection) |
+| Claude Code `SessionStart` hook (`additionalContext` / banner) | **515 B** (+ 141 B banner) | **~129** | `startup\|resume\|clear\|compact` *(total Claude plugin startup: ~907 B / ~227 tok)* |
 | Manual-only Level-1 (`audit` + `improve` + `inventory`) | 943 B | ~236 | Slash menu only |
-| Optional Codex/Gemini routing snippet (`AGENTS.md`) | 549 B (6 lines) | ~137 | Always loaded (Codex/Gemini) |
-| Level-2 `SKILL.md` bodies (`observe` / `audit` / `improve` / `inventory`) | 5,873 / 5,364 / 4,623 / 3,342 B | ~1,468 / ~1,341 / ~1,156 / ~836 | Only on invocation |
+| Optional Codex/Gemini routing snippet (`AGENTS.md`) | 603 B (6 lines) | ~151 | Always loaded (Codex/Gemini) |
+| Level-2 `SKILL.md` bodies (`observe` / `audit` / `improve` / `inventory`) | 6,131 / 5,364 / 4,727 / 3,342 B | ~1,533 / ~1,341 / ~1,182 / ~836 | Only on invocation |
 | Level-3 `references/` (3 files, plus on-demand `hil taxonomy` & `hil recall`) | 28,777 B total | ~7,194 total | Only on demand |
 | `.harness-loop/` incident & inventory store | **0 B** | **0** | Never auto-injected |
 
@@ -292,13 +293,13 @@ Instead of relying solely on prompt compliance, `bin/hil` enforces key invariant
 /usr/bin/python3 -m unittest discover -s tests -v
 ```
 
-- **72 / 72 tests pass** on macOS built-in Python `3.9.6`:
-  - [`tests/test_harness_loop.py`](tests/test_harness_loop.py) — 15 core incident, deduplication, epistemic, approval, redaction, rollback/export-guard, and CLI end-to-end tests.
+- **74 / 74 tests pass** on macOS built-in Python `3.9.6` (and CI across Python `3.9` and `3.11–3.13`):
+  - [`tests/test_harness_loop.py`](tests/test_harness_loop.py) — 16 core incident, deduplication, epistemic, approval, redaction, rollback/export-guard, `show` (`LES`/`CAP`) & ID-safety, and CLI end-to-end tests.
   - [`tests/test_claude_plugin.py`](tests/test_claude_plugin.py) — 8 native plugin packaging, real `claude 2.1.89` lifecycle (`validate`, `marketplace add`, `install`, `disable`, `enable`, `update`, `uninstall`), worktree resolution, lazy init, and coexistence tests.
   - [`tests/test_inventory.py`](tests/test_inventory.py) — 8 Initial Harness Inventory baseline, stable-ID refresh, secret safety, and audit-linking tests.
   - [`tests/test_resource_management.py`](tests/test_resource_management.py) — 5 AI resource discovery, epistemic metric separation, value-vs-cost, and optimization policy tests.
   - [`tests/test_taxonomy_and_degradation.py`](tests/test_taxonomy_and_degradation.py) — 9 multi-label concern/failure-mode, `unclassified`/`custom:*`, 8 degradation signals, anti-model-blame, legacy v1.0 compatibility, and progressive lookup tests.
-  - [`tests/test_observe_mode.py`](tests/test_observe_mode.py) — 5 project-scoped observe mode (`on`/`auto`, `manual`, `off`), default-ON lazy init, worktree sharing, deterministic blocking, and `SessionStart` hook banner tests.
+  - [`tests/test_observe_mode.py`](tests/test_observe_mode.py) — 6 project-scoped observe mode (`on`/`auto`, `manual`, `off`), default-ON lazy init, subdirectory & worktree sharing, deterministic blocking, and `SessionStart` hook banner tests.
   - [`tests/test_metrics.py`](tests/test_metrics.py) — 5 read-only effectiveness metrics, `invocation_source` persistence, `custom:<slug>` convention isolation, Git exposure (`unexposed` vs. `exposed`), mechanical-vs-soft escalation hints, and zero-overhead tests.
   - [`tests/test_evaluation_integrity_and_impact.py`](tests/test_evaluation_integrity_and_impact.py) — 8 synthetic-fixture validation suites covering denominator rates, recall gain vs. observer degradation, abandoned-task denominators, missing data, intervention verdicts & cost trade-offs, confounder detection, historical period reconstruction, worktree-deduplicated multi-repo impact reports, case studies, and sanitized MD/JSON/CSV exports.
   - [`tests/test_intervention_engineering.py`](tests/test_intervention_engineering.py) — 9 deterministic contract & synthetic-fixture suites covering the 13-family extensible intervention taxonomy (`custom:<slug>`), repeat-failure historical guard, provider compatibility & low-confidence guards, `partially_effective`/`harmful` verdicts, cumulative complexity signals, progressive `hil recall` with staleness/regression detection, Level D experience utilization, legacy v1.0 compatibility, and zero startup overhead regression.

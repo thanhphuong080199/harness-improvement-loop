@@ -234,17 +234,16 @@ def resolve_project_root(explicit_root: Optional[str] = None) -> Path:
     """Resolve the canonical project root (primary git root for repos & worktrees, or non-git dir).
 
     Always resolves from explicit_root or Path.cwd(), never from the plugin installation path.
+    Walks upward from the starting directory to locate the nearest `.git` root (resolving linked
+    worktrees to their primary repository root) or existing `.harness-loop/` store.
     """
     if explicit_root:
         start = Path(explicit_root).expanduser().resolve()
         if start.is_file():
             start = start.parent
-        if (start / ".git").is_file():
-            primary, _ = _resolve_worktree_primary_root(start)
-            return primary
-        return start
+    else:
+        start = Path.cwd().resolve()
 
-    start = Path.cwd().resolve()
     for candidate in (start, *start.parents):
         if _is_plugin_cache_path(candidate):
             # Never walk upward out of or into a plugin cache directory
@@ -547,20 +546,45 @@ class ProjectStore:
         cleaned["redactions_applied"] = existing_notes
         return cleaned
 
+    @staticmethod
+    def _validate_record_id(record_id: str) -> str:
+        if (
+            not isinstance(record_id, str)
+            or not record_id.strip()
+            or "/" in record_id
+            or "\\" in record_id
+            or ".." in record_id
+            or "\x00" in record_id
+        ):
+            raise ValidationError(f"Invalid record ID: {record_id!r}")
+        return record_id
+
     def incident_path(self, incident_id: str) -> Path:
-        return self.incidents_dir / f"{incident_id}.json"
+        return self.incidents_dir / f"{self._validate_record_id(incident_id)}.json"
 
     def improvement_path(self, improvement_id: str) -> Path:
-        return self.improvements_dir / f"{improvement_id}.json"
+        return self.improvements_dir / f"{self._validate_record_id(improvement_id)}.json"
 
     def task_path(self, task_id: str) -> Path:
-        return self.tasks_dir / f"{task_id}.json"
+        return self.tasks_dir / f"{self._validate_record_id(task_id)}.json"
 
     def feedback_path(self, feedback_id: str) -> Path:
-        return self.feedback_dir / f"{feedback_id}.json"
+        return self.feedback_dir / f"{self._validate_record_id(feedback_id)}.json"
 
     def lesson_path(self, lesson_id: str) -> Path:
-        return self.lessons_dir / f"{lesson_id}.json"
+        return self.lessons_dir / f"{self._validate_record_id(lesson_id)}.json"
+
+    def get_lesson(self, lesson_id: str) -> Dict[str, Any]:
+        path = self.lesson_path(lesson_id)
+        if not path.is_file():
+            raise StoreError(f"Lesson not found: {lesson_id}")
+        return _read_json(path)
+
+    def get_observer_feedback(self, feedback_id: str) -> Dict[str, Any]:
+        path = self.feedback_path(feedback_id)
+        if not path.is_file():
+            raise StoreError(f"Feedback record not found: {feedback_id}")
+        return _read_json(path)
 
     def _stamp_revisions(self, record: Dict[str, Any]) -> None:
         if not record.get("hil_version"):

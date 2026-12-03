@@ -251,6 +251,68 @@ class TestProjectObserveModeAndSessionStart(unittest.TestCase):
         ov = measure_overhead(REPO_ROOT, skills_root=canonical_skills_root())
         self.assertEqual(ov["plugin_skills_progressive_disclosure"]["auto_eligible_level1_bytes"], 392)
 
+    # 6. SessionStart hook & --root resolve subdirectories of git repos and linked worktrees to primary root
+    def test_06_session_start_and_explicit_root_resolve_subdirectories_and_worktrees(self) -> None:
+        repo = self.tmp / "monorepo-app"
+        repo.mkdir()
+        _run_git(["init"], repo)
+        _run_git(["config", "user.email", "test@example.com"], repo)
+        _run_git(["config", "user.name", "Test User"], repo)
+        (repo / "README.md").write_text("# Monorepo\n", encoding="utf-8")
+        _run_git(["add", "README.md"], repo)
+        _run_git(["commit", "-m", "init"], repo)
+
+        sub = repo / "services" / "billing"
+        sub.mkdir(parents=True)
+
+        wt = self.tmp / "monorepo-wt"
+        _run_git(["worktree", "add", "-b", "feat/sub", str(wt)], repo)
+        wt_sub = wt / "packages" / "api"
+        wt_sub.mkdir(parents=True)
+
+        # Turn OFF observe mode at primary repo root
+        r_off = _run_hil(["mode", "off", "--json"], cwd=repo)
+        self.assertEqual(r_off.returncode, 0, r_off.stderr)
+
+        # SessionStart invoked with stdin cwd pointing to nested repo subdir must see primary repo & OFF
+        r_ss_sub = _run_hil(
+            ["session-start"],
+            cwd=self.tmp,
+            stdin_text=json.dumps({"cwd": str(sub), "source": "startup"}),
+        )
+        self.assertEqual(r_ss_sub.returncode, 0, r_ss_sub.stderr)
+        out_sub = json.loads(r_ss_sub.stdout)
+        self.assertIn("observe: OFF", out_sub["systemMessage"])
+        self.assertIn("monorepo-app", out_sub["systemMessage"])
+        self.assertNotIn("project: billing", out_sub["systemMessage"])
+        self.assertFalse((sub / ".harness-loop").exists())
+
+        # SessionStart invoked with stdin cwd inside a linked worktree subdir must also resolve to primary repo & OFF
+        r_ss_wt = _run_hil(
+            ["session-start"],
+            cwd=self.tmp,
+            stdin_text=json.dumps({"cwd": str(wt_sub), "source": "startup"}),
+        )
+        self.assertEqual(r_ss_wt.returncode, 0, r_ss_wt.stderr)
+        out_wt = json.loads(r_ss_wt.stdout)
+        self.assertIn("observe: OFF", out_wt["systemMessage"])
+        self.assertIn("monorepo-app", out_wt["systemMessage"])
+        self.assertFalse((wt / ".harness-loop").exists())
+        self.assertFalse((wt_sub / ".harness-loop").exists())
+
+        # Explicit --root on a nested subdirectory or worktree subdir resolves to primary repo
+        r_mode_sub = _run_hil(["mode", "--root", str(sub), "--json"], cwd=self.tmp)
+        self.assertEqual(r_mode_sub.returncode, 0, r_mode_sub.stderr)
+        mode_sub = json.loads(r_mode_sub.stdout)
+        self.assertEqual(mode_sub["mode"], "off")
+        self.assertEqual(Path(mode_sub["project_root"]), repo.resolve())
+
+        r_ws_wt = _run_hil(["workspace", "--root", str(wt_sub), "--json"], cwd=self.tmp)
+        self.assertEqual(r_ws_wt.returncode, 0, r_ws_wt.stderr)
+        ws_wt = json.loads(r_ws_wt.stdout)
+        self.assertEqual(Path(ws_wt["active_workspace"]), repo.resolve())
+        self.assertEqual(ws_wt["workspace_kind"], "git_worktree_shared")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
