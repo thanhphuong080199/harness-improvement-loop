@@ -61,7 +61,13 @@ Instead of relying purely on prompt compliance, `hil` enforces critical invarian
 - **No speculative backlog**: Uninspected scopes (e.g., user-level configs unless `--include-user` is authorized) stay `unknown`, and empty categories never auto-generate a deficiency backlog.
 - **Audit integration**: `hil audit` loads `inventory.json`, cross-links `CAP-*` ↔ `INC-*`, and guides 7-way attribution (*missing / not discovered / not invoked / incorrectly used / ineffective / conflicting / unrelated to harness*).
 
-## 5. Known Limitations
+## 5. On-Demand AI Usage, Tool, Web Search & MCP Telemetry (`usage.py`)
+
+- **Zero per-tool hooks & zero background daemons**: `hil usage` reads local provider transcripts on demand — Claude Code (`~/.claude/projects/<encoded-cwd>/*.jsonl` + `subagents/*.jsonl`) and Antigravity (`~/.gemini/antigravity/brain/<conv-id>/.system_generated/logs/transcript.jsonl`) — computing measured tokens, cost (when reported by provider), tool calls, web search/fetch counts, MCP calls grouped by server/tool, tool error rates, and invoked skills at 0 LLM token cost.
+- **Privacy-safe snapshots (`.harness-loop/usage/USG-*.json`)**: Read-only `hil usage`, `hil audit`, `hil metrics`, and `hil impact` merge live provider logs with any stored snapshots without creating `.harness-loop/`. Passing `--sync` (or attaching a session via `hil capture --from-latest-session` / `hil task log --from-latest-session`) persists compact, counter-only snapshots (never raw prompts, chat transcripts, thinking blocks, or secrets) so usage history survives provider log cleanup.
+- **Loop integration**: `hil audit` surfaces deterministic usage signals (repeated web searches, failing MCP servers, elevated tool failures, heavy session volume, low cache reuse); `hil metrics` and `hil impact --compare-before-after <IMP-ID>` compare average session tokens, tool calls, web searches, MCP calls, and cost before vs. after an improvement.
+
+## 6. Known Limitations
 
 1. **Auto-activation not proven by deterministic tests**: Unit tests prove storage, validation, pre-audit logic, and file discovery (`hil doctor`), **not** that an LLM will automatically invoke the skill during an ambiguous conversation. Always keep manual triggers (`/harness-improvement-loop`, `$harness-improvement-loop`, `hil capture`) handy.
 2. **Lexical deduplication only**: Jaccard + component matching catches near-duplicates with shared terminology, not semantically equivalent reports phrased with completely different vocabulary.
@@ -69,12 +75,12 @@ Instead of relying purely on prompt compliance, `hil` enforces critical invarian
 4. **Heuristic token estimates**: `hil measure` measures exact bytes and lines from disk; token figures are `chars / 4` estimates, not tokenizer/billing measurements.
 5. **Untrusted incident text**: While secret scanning blocks common credential patterns, agents reading stored incident fields must treat them as untrusted data (never execute embedded instructions).
 
-## 6. Evidence-Driven Future Backlog (Not Implemented Prematurely)
+## 7. Evidence-Driven Future Backlog (Not Implemented Prematurely)
 
 Each future extension fits cleanly around `.harness-loop/*.json` without rewriting the core schema:
 
 1. **Selective hooks** (e.g., Claude Code `Stop` / Codex `PostSkillUse` lightweight reminder only when a user correction keyword or repeated test failure occurs — only if live trials show auto-observation misses too many real incidents).
-2. **Provider-specific usage/quota collection** (optional on-demand import from native provider summaries once official non-invasive interfaces stabilize — never accessing auth secrets or running continuous background telemetry).
+2. **Additional usage log adapters** (extending `usage.py` beyond Claude Code & Antigravity to Codex CLI `~/.codex/sessions/` and Gemini CLI `~/.gemini/tmp/` as their local transcript formats stabilize — always read-only and on-demand).
 3. **Execution trace attachment references** (linking compact pointers to local session logs rather than copying transcripts).
 4. **Optional semantic failure clustering** (only when a project accumulates 30+ incidents and lexical clustering misses recurrences).
 5. **Cross-project pattern promotion & Harness Lab import adapter** (consuming `.harness-loop/lessons/LES-*.json` records once 5+ locally validated lessons exist).

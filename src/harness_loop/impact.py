@@ -449,6 +449,9 @@ def build_impact_report(
     all_improvements: List[Dict[str, Any]] = []
     all_tasks: List[Dict[str, Any]] = []
     all_feedback: List[Dict[str, Any]] = []
+    all_usage_sessions_period: List[Dict[str, Any]] = []
+
+    from .usage import aggregate_usage_sessions, collect_project_usage_sessions
 
     project_ids: List[str] = []
     hil_versions: Set[str] = set()
@@ -506,6 +509,13 @@ def build_impact_report(
                     activity_timestamps_period.append(str(r["created_at"]))
 
         repo_met = build_metrics_report(b["store"], since=norm_since, until=norm_until)
+        repo_usage_sessions, _, _ = collect_project_usage_sessions(
+            b["store"], since=norm_since, until=norm_until
+        )
+        all_usage_sessions_period.extend(repo_usage_sessions)
+        for us in repo_usage_sessions:
+            if us.get("coding_agent"):
+                agents_used.add(str(us["coding_agent"]))
         per_repo_summaries.append(
             {
                 "project_id": pid,
@@ -514,6 +524,7 @@ def build_impact_report(
                 "observe_mode": b["observe_mode"],
                 "active_incidents_in_period": repo_met["repo_harness_effectiveness"]["incident_counts"]["active"],
                 "tasks_logged_in_period": repo_met["engineering_outcomes"]["total_logged"],
+                "usage_sessions_in_period": len(repo_usage_sessions),
                 "improvements_implemented_in_period": repo_met["repo_harness_effectiveness"]["improvement_outcomes"]["implemented_or_beyond"],
                 "observed_effective_in_period": repo_met["repo_harness_effectiveness"]["improvement_outcomes"]["observed_effective"],
             }
@@ -584,6 +595,7 @@ def build_impact_report(
 
     active_days_all = _collect_distinct_days(activity_timestamps_all)
     active_days_period = _collect_distinct_days(activity_timestamps_period)
+    ai_usage_agg = aggregate_usage_sessions(all_usage_sessions_period)
 
     report: Dict[str, Any] = {
         "metric_definition_version": METRIC_DEFINITION_VERSION,
@@ -607,6 +619,17 @@ def build_impact_report(
             "observed_tasks_in_period": len(period_tasks),
             "coding_agents_used": sorted(agents_used),
             "hil_versions_used": sorted(hil_versions),
+            "ai_usage_summary": {
+                "sessions_count": ai_usage_agg["sessions_count"],
+                "tokens": ai_usage_agg["tokens"],
+                "cost_usd_known_total": ai_usage_agg["cost_usd_known_total"],
+                "tool_calls_total": ai_usage_agg["tool_calls_total"],
+                "tool_calls_failed": ai_usage_agg["tool_calls_failed"],
+                "web_search_requests": ai_usage_agg["web_search_requests"],
+                "web_fetch_requests": ai_usage_agg["web_fetch_requests"],
+                "mcp_calls_total": ai_usage_agg["mcp_calls_total"],
+                "by_mcp_server": ai_usage_agg["by_mcp_server"][:10],
+            },
             "repositories": per_repo_summaries,
         },
         "observation_and_discovery": {
@@ -737,6 +760,21 @@ def compare_periods(
     else:
         comparability_status = "comparable_with_caveats"
 
+    def _compact_usage(rep: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        u = (rep.get("ai_usage_telemetry") or {}).get("summary")
+        if not isinstance(u, dict) or u.get("sessions_count", 0) == 0:
+            return None
+        avg = u["averages_per_session"]
+        return {
+            "sessions": u["sessions_count"],
+            "avg_tokens_io_per_session": avg["tokens_io"],
+            "avg_tool_calls_per_session": avg["tool_calls"],
+            "avg_web_search_per_session": avg["web_search_requests"],
+            "avg_mcp_calls_per_session": avg["mcp_calls"],
+            "avg_cost_usd_per_session": avg["cost_usd"],
+            "tool_failure_rate": u["tool_failure_rate"],
+        }
+
     return {
         "metric_definition_version": METRIC_DEFINITION_VERSION,
         "project_id": store.get_project_id(),
@@ -754,6 +792,7 @@ def compare_periods(
             "reviewed_spot_check_recall": rec_a,
             "reported_missed_incidents": obs_a["reported_missed_incidents"],
             "measured_tokens_per_successful_task_avg": eng_a["usage_coverage"]["measured_tokens_per_successful_task_avg"],
+            "usage_telemetry": _compact_usage(rep_a),
             "comparability_profile": eng_a["comparability_profile"],
         },
         "period_b": {
@@ -768,6 +807,7 @@ def compare_periods(
             "reviewed_spot_check_recall": rec_b,
             "reported_missed_incidents": obs_b["reported_missed_incidents"],
             "measured_tokens_per_successful_task_avg": eng_b["usage_coverage"]["measured_tokens_per_successful_task_avg"],
+            "usage_telemetry": _compact_usage(rep_b),
             "comparability_profile": eng_b["comparability_profile"],
         },
         "confounding_variables": confounders,
@@ -991,9 +1031,17 @@ def format_impact_markdown(report: Dict[str, Any]) -> str:
         f"- **First-pass success rate:** {fpsr_str}",
         f"- **Active incidents per logged task:** {eng['incidents_per_task'] if eng['incidents_per_task'] is not None else 'n/a'}",
         f"- **Data coverage:** `{eng['coverage']['coverage_status']}`",
-        "",
-        "## 4. Evidence-Backed Claims (Non-Causal)",
     ]
+    ai_u = ad.get("ai_usage_summary")
+    if isinstance(ai_u, dict) and ai_u.get("sessions_count", 0) > 0:
+        toks = ai_u["tokens"]
+        cost_p = f" | cost=${ai_u['cost_usd_known_total']:.4f}" if ai_u.get("cost_usd_known_total") is not None else ""
+        lines.append(
+            f"- **AI session telemetry:** sessions={ai_u['sessions_count']}, tokens_io={toks.get('total', 0):,}, "
+            f"tools={ai_u['tool_calls_total']:,} (failed={ai_u['tool_calls_failed']}), "
+            f"web_search={ai_u['web_search_requests']}, mcp={ai_u['mcp_calls_total']}{cost_p}"
+        )
+    lines.extend(["", "## 4. Evidence-Backed Claims (Non-Causal)"])
     if report["evidence_backed_claims"]:
         for c in report["evidence_backed_claims"]:
             lines.append(f"- **[{c['evidence_quality']}]** {c['claim_text']}")

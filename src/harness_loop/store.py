@@ -22,6 +22,7 @@ from .models import (
     validate_incident,
     validate_observer_feedback,
     validate_task,
+    validate_usage_snapshot,
 )
 from .redact import redact_object, scan_object
 
@@ -31,6 +32,7 @@ IMPROVEMENTS_DIR = "improvements"
 TASKS_DIR = "tasks"
 FEEDBACK_DIR = "feedback"
 LESSONS_DIR = "lessons"
+USAGE_DIR = "usage"
 PROJECT_META_FILE = "project.json"
 LOCK_FILE = ".lock"
 
@@ -424,6 +426,7 @@ class ProjectStore:
         self.tasks_dir = self.store_dir / TASKS_DIR
         self.feedback_dir = self.store_dir / FEEDBACK_DIR
         self.lessons_dir = self.store_dir / LESSONS_DIR
+        self.usage_dir = self.store_dir / USAGE_DIR
         self.meta_path = self.store_dir / PROJECT_META_FILE
         self.lock_path = self.store_dir / LOCK_FILE
 
@@ -443,6 +446,7 @@ class ProjectStore:
         self.tasks_dir.mkdir(parents=True, exist_ok=True)
         self.feedback_dir.mkdir(parents=True, exist_ok=True)
         self.lessons_dir.mkdir(parents=True, exist_ok=True)
+        self.usage_dir.mkdir(parents=True, exist_ok=True)
         gitignore_path = self.store_dir / ".gitignore"
         if not gitignore_path.exists():
             gitignore_path.write_text(STORE_GITIGNORE_CONTENT, encoding="utf-8")
@@ -573,6 +577,9 @@ class ProjectStore:
 
     def lesson_path(self, lesson_id: str) -> Path:
         return self.lessons_dir / f"{self._validate_record_id(lesson_id)}.json"
+
+    def usage_path(self, usage_id: str) -> Path:
+        return self.usage_dir / f"{self._validate_record_id(usage_id)}.json"
 
     def get_lesson(self, lesson_id: str) -> Dict[str, Any]:
         path = self.lesson_path(lesson_id)
@@ -902,3 +909,73 @@ class ProjectStore:
             target = self.lesson_path(guarded["lesson_id"])
             _atomic_write_json(target, guarded)
             return target
+
+    def list_usage_snapshots(self, *, coding_agent: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Read persisted session usage snapshots without creating `.harness-loop/`."""
+        if not self.usage_dir.is_dir():
+            return []
+        records: List[Dict[str, Any]] = []
+        for path in sorted(self.usage_dir.glob("USG-*.json")):
+            try:
+                rec = _read_json(path)
+            except (OSError, ValueError):
+                continue
+            if coding_agent and rec.get("coding_agent") != coding_agent:
+                continue
+            records.append(rec)
+        records.sort(
+            key=lambda r: (
+                str(r.get("ended_at") or r.get("started_at") or ""),
+                str(r.get("usage_id", "")),
+            )
+        )
+        return records
+
+    def get_usage_snapshot(self, usage_id: str) -> Dict[str, Any]:
+        path = self.usage_path(usage_id)
+        if not path.is_file():
+            raise StoreError(f"Usage snapshot not found: {usage_id}")
+        return _read_json(path)
+
+    def save_usage_snapshot(
+        self,
+        record: Dict[str, Any],
+        *,
+        redact: bool = True,
+    ) -> Tuple[Dict[str, Any], str]:
+        """Idempotently persist or update a compact session usage snapshot in `.harness-loop/usage/`."""
+        assert_safe_workspace(self.project_root)
+        to_save = dict(record)
+        to_save.setdefault("redactions_applied", [])
+        to_save["source_kind"] = "snapshot"
+        to_save["synced_at"] = utc_now_iso()
+        guarded = self._guard_secrets(to_save, redact=redact)
+        validate_usage_snapshot(guarded)
+
+        with self._locked():
+            self.init(guarded.get("project_id"))
+            self._stamp_revisions(guarded)
+            target = self.usage_path(guarded["usage_id"])
+            action = "created"
+            if target.is_file():
+                try:
+                    existing = _read_json(target)
+                except (OSError, ValueError):
+                    existing = None
+                if existing is not None:
+                    # Skip unnecessary rewrite if counters & timestamps are unchanged
+                    compare_keys = (
+                        "ended_at",
+                        "turns",
+                        "tool_calls_total",
+                        "tool_calls_failed",
+                        "tokens",
+                        "cost_usd",
+                        "by_tool",
+                        "by_mcp_server",
+                    )
+                    if all(existing.get(k) == guarded.get(k) for k in compare_keys):
+                        return existing, "unchanged"
+                    action = "updated"
+            _atomic_write_json(target, guarded)
+            return guarded, action
