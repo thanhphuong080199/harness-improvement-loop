@@ -22,6 +22,8 @@ Inspect the **active repository's** `.harness-loop/` incident history alongside 
 1. Run the deterministic pre-audit in the active workspace (0 extra model calls):
    ```bash
    "${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" audit
+   # Optional: inspect AI tokens, tool calls, web searches & MCP calls (0 extra LLM calls; add --sync to snapshot)
+   "${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" usage --days 30
    # Optional: inspect repo improvement, experience utilization & HIL self-effectiveness metrics
    "${CLAUDE_PLUGIN_ROOT:-.}/bin/hil" metrics
    # Optional: selectively retrieve relevant historical interventions & lessons (with freshness status)
@@ -35,6 +37,7 @@ Inspect the **active repository's** `.harness-loop/` incident history alongside 
    - `inventory_summary` (persisted `CAP-*` baseline, `concern_coverage`, stale/unverified capabilities) AND live `existing_harness` inventory.
    - `historical_experience` & `improvements.unsuccessful_or_reverted` (check both effective AND previously ineffective/harmful/rolled-back interventions + freshness flags before recommending; never repeat a failed approach without new justification, and never blindly reuse stale history).
    - `cumulative_complexity_signals` (check whether simplification, consolidation, or removal beats adding another capability).
+   - `usage_summary` (read-only AI tokens, tool calls, web searches, MCP server calls & deterministic usage signals — never treat high usage alone as a failure without checking task complexity and engineering value).
    - Classify each incident's harness relationship using the inventory before proposing anything new:
      1. Missing capability
      2. Existing capability that was **not discovered**

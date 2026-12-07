@@ -243,6 +243,7 @@ INCIDENT_ID_RE = re.compile(r"^INC-\d{8}-[a-f0-9]{4,}$")
 IMPROVEMENT_ID_RE = re.compile(r"^IMP-\d{8}-[a-f0-9]{4,}$")
 TASK_ID_RE = re.compile(r"^TSK-\d{8}-[a-f0-9]{4,}$")
 FEEDBACK_ID_RE = re.compile(r"^OBS-\d{8}-[a-f0-9]{4,}$")
+USAGE_ID_RE = re.compile(r"^USG-[a-z0-9-]+-[a-f0-9]{8,}$")
 
 
 def append_status_history(
@@ -295,6 +296,9 @@ def build_resource_evidence(
     measured_input_tokens: Optional[int] = None,
     measured_output_tokens: Optional[int] = None,
     measured_total_tokens: Optional[int] = None,
+    measured_cache_read_tokens: Optional[int] = None,
+    measured_cache_creation_tokens: Optional[int] = None,
+    measured_cost_usd: Optional[float] = None,
     measured_source: str = "",
     estimated_total_tokens: Optional[int] = None,
     estimated_basis: str = "",
@@ -304,20 +308,30 @@ def build_resource_evidence(
     rework_and_interventions: str = "",
     suspected_overhead_sources: Optional[List[str]] = None,
     value_vs_cost_assessment: str = "",
+    session_id: str = "",
+    tool_usage: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Construct a structured resource_evidence block separating measured, observed, estimated, and hypothesized data."""
-    return {
+    measured_tokens: Dict[str, Any] = {
+        "input": measured_input_tokens,
+        "output": measured_output_tokens,
+        "total": measured_total_tokens,
+        "source": measured_source.strip(),
+    }
+    if measured_cache_read_tokens is not None:
+        measured_tokens["cache_read"] = measured_cache_read_tokens
+    if measured_cache_creation_tokens is not None:
+        measured_tokens["cache_creation"] = measured_cache_creation_tokens
+    if measured_cost_usd is not None:
+        measured_tokens["cost_usd"] = round(float(measured_cost_usd), 6)
+
+    block: Dict[str, Any] = {
         "model": model.strip(),
         "reasoning_effort": reasoning_effort.strip(),
         "task_type": task_type.strip(),
         "task_complexity": task_complexity.strip() or "unknown",
         "task_outcome": task_outcome.strip() or "unknown",
-        "measured_tokens": {
-            "input": measured_input_tokens,
-            "output": measured_output_tokens,
-            "total": measured_total_tokens,
-            "source": measured_source.strip(),
-        },
+        "measured_tokens": measured_tokens,
         "estimated_tokens": {
             "total": estimated_total_tokens,
             "basis": estimated_basis.strip(),
@@ -329,6 +343,41 @@ def build_resource_evidence(
         "suspected_overhead_sources": _clean_str_list(suspected_overhead_sources),
         "value_vs_cost_assessment": value_vs_cost_assessment.strip(),
     }
+    if session_id.strip():
+        block["session_id"] = session_id.strip()
+    if tool_usage is not None:
+        block["tool_usage"] = tool_usage
+    return block
+
+
+def _validate_non_negative_int_map(mapping: Any, field_name: str) -> None:
+    if not isinstance(mapping, dict):
+        raise ValidationError(f"'{field_name}' must be an object mapping strings to non-negative integers.")
+    for k, v in mapping.items():
+        if not isinstance(k, str) or not k.strip():
+            raise ValidationError(f"'{field_name}' keys must be non-empty strings.")
+        if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+            raise ValidationError(f"'{field_name}.{k}' must be a non-negative integer.")
+
+
+def validate_tool_usage(tool_usage: Dict[str, Any]) -> None:
+    """Validate optional structured tool/web-search/MCP usage counters."""
+    if not isinstance(tool_usage, dict):
+        raise ValidationError("'resource_evidence.tool_usage' must be a JSON object when provided.")
+    for fld in (
+        "tool_calls_total",
+        "tool_calls_failed",
+        "web_search_requests",
+        "web_fetch_requests",
+        "mcp_calls_total",
+        "subagent_calls_total",
+    ):
+        val = tool_usage.get(fld)
+        if val is not None and (not isinstance(val, int) or isinstance(val, bool) or val < 0):
+            raise ValidationError(f"resource_evidence.tool_usage.{fld} must be a non-negative integer.")
+    for map_fld in ("by_category", "by_tool", "by_mcp_server", "by_mcp_tool"):
+        if tool_usage.get(map_fld) is not None:
+            _validate_non_negative_int_map(tool_usage[map_fld], f"resource_evidence.tool_usage.{map_fld}")
 
 
 def validate_resource_evidence(
@@ -356,12 +405,18 @@ def validate_resource_evidence(
     if not isinstance(measured, dict):
         raise ValidationError("resource_evidence.measured_tokens must be an object.")
     has_measured_num = any(
-        measured.get(k) is not None for k in ("input", "output", "total")
+        measured.get(k) is not None
+        for k in ("input", "output", "total", "cache_read", "cache_creation")
     )
-    for k in ("input", "output", "total"):
+    for k in ("input", "output", "total", "cache_read", "cache_creation"):
         val = measured.get(k)
         if val is not None and (not isinstance(val, int) or isinstance(val, bool) or val < 0):
             raise ValidationError(f"resource_evidence.measured_tokens.{k} must be a non-negative integer.")
+    cost_usd = measured.get("cost_usd")
+    if cost_usd is not None:
+        if not isinstance(cost_usd, (int, float)) or isinstance(cost_usd, bool) or cost_usd < 0:
+            raise ValidationError("resource_evidence.measured_tokens.cost_usd must be a non-negative number.")
+        has_measured_num = True
     if has_measured_num and not str(measured.get("source", "")).strip():
         raise ValidationError(
             "Epistemic guard: measured token counts require a non-empty 'measured_tokens.source' "
@@ -383,6 +438,9 @@ def validate_resource_evidence(
     dur = evidence.get("execution_duration_seconds")
     if dur is not None and (not isinstance(dur, (int, float)) or isinstance(dur, bool) or dur < 0):
         raise ValidationError("resource_evidence.execution_duration_seconds must be a non-negative number.")
+
+    if evidence.get("tool_usage") is not None:
+        validate_tool_usage(evidence["tool_usage"])
 
     if require_value_assessment:
         if not str(evidence.get("value_vs_cost_assessment", "")).strip():
@@ -1209,3 +1267,68 @@ def validate_observer_feedback(record: Dict[str, Any]) -> None:
             raise ValidationError(
                 "session_spot_check requires at least one of caught_count, missed_count, or noisy_count."
             )
+
+
+def validate_usage_snapshot(record: Dict[str, Any]) -> None:
+    """Validate a compact, privacy-safe AI session usage snapshot (metadata & counters only)."""
+    if not isinstance(record, dict):
+        raise ValidationError("Usage snapshot record must be a JSON object.")
+
+    for req in ("schema_version", "usage_id", "session_id", "coding_agent", "project_id"):
+        val = record.get(req)
+        if not isinstance(val, str) or not val.strip():
+            raise ValidationError(f"Missing or empty required usage snapshot field: '{req}'.")
+
+    if not USAGE_ID_RE.match(record["usage_id"]):
+        raise ValidationError(f"Invalid usage_id format: '{record['usage_id']}'.")
+
+    # Privacy guard: snapshots must never persist raw conversation transcripts or prompt text.
+    forbidden_raw_fields = ("messages", "prompts", "transcript", "raw_content", "thinking")
+    for bad in forbidden_raw_fields:
+        if bad in record:
+            raise ValidationError(
+                f"Privacy guard: usage snapshots must store counters/metadata only (forbidden key '{bad}')."
+            )
+
+    tokens = record.get("tokens")
+    if not isinstance(tokens, dict):
+        raise ValidationError("Usage snapshot missing 'tokens' object.")
+    has_tok = False
+    for k in ("input", "output", "cache_read", "cache_creation", "thinking", "total"):
+        val = tokens.get(k)
+        if val is not None:
+            if not isinstance(val, int) or isinstance(val, bool) or val < 0:
+                raise ValidationError(f"usage.tokens.{k} must be a non-negative integer or null.")
+            has_tok = True
+    if has_tok and not str(tokens.get("source", "")).strip():
+        raise ValidationError("Epistemic guard: usage snapshot tokens require a non-empty 'tokens.source'.")
+
+    cost = record.get("cost_usd")
+    if cost is not None and (not isinstance(cost, (int, float)) or isinstance(cost, bool) or cost < 0):
+        raise ValidationError("usage.cost_usd must be a non-negative number or null.")
+
+    for fld in (
+        "turns",
+        "user_turns",
+        "tool_calls_total",
+        "tool_calls_failed",
+        "api_errors_count",
+        "web_search_requests",
+        "web_fetch_requests",
+        "subagent_sessions_count",
+    ):
+        val = record.get(fld)
+        if val is not None and (not isinstance(val, int) or isinstance(val, bool) or val < 0):
+            raise ValidationError(f"usage.{fld} must be a non-negative integer.")
+
+    for map_fld in (
+        "models",
+        "by_category",
+        "by_tool",
+        "by_mcp_server",
+        "by_mcp_tool",
+        "failed_by_tool",
+        "failed_by_mcp_server",
+    ):
+        if record.get(map_fld) is not None:
+            _validate_non_negative_int_map(record[map_fld], f"usage.{map_fld}")

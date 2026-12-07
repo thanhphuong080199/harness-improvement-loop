@@ -470,9 +470,49 @@ def build_metrics_report(
     *,
     since: Optional[str] = None,
     until: Optional[str] = None,
+    include_usage: bool = True,
+    sync_usage: bool = False,
+    claude_projects_dir: Optional[Path] = None,
+    antigravity_brain_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Compute read-only repo harness & HIL self-evaluation metrics without creating `.harness-loop/`."""
+    from .usage import (
+        aggregate_usage_sessions,
+        collect_project_usage_sessions,
+        compare_usage_before_after,
+        detect_usage_signals,
+        sync_usage_snapshots,
+    )
+
     norm_since, norm_until = normalize_period_bounds(since, until)
+
+    usage_sync_result: Optional[Dict[str, Any]] = None
+    all_usage_sessions: List[Dict[str, Any]] = []
+    period_usage_sessions: List[Dict[str, Any]] = []
+    usage_warnings: List[str] = []
+    usage_source_counts: Dict[str, int] = {"live_discovered": 0, "snapshots_loaded": 0, "merged_in_period": 0}
+    if include_usage:
+        if sync_usage:
+            usage_sync_result = sync_usage_snapshots(
+                store,
+                claude_projects_dir=claude_projects_dir,
+                antigravity_brain_dir=antigravity_brain_dir,
+            )
+        all_usage_sessions, usage_warnings, all_src = collect_project_usage_sessions(
+            store,
+            claude_projects_dir=claude_projects_dir,
+            antigravity_brain_dir=antigravity_brain_dir,
+        )
+        period_usage_sessions = [
+            s
+            for s in all_usage_sessions
+            if _in_period(s.get("ended_at") or s.get("started_at"), norm_since, norm_until)
+        ]
+        usage_source_counts = {
+            "live_discovered": all_src["live_discovered"],
+            "snapshots_loaded": all_src["snapshots_loaded"],
+            "merged_in_period": len(period_usage_sessions),
+        }
 
     all_incidents = store.list_incidents()
     all_improvements = store.list_improvements()
@@ -697,6 +737,12 @@ def build_metrics_report(
                     "review whether the ongoing overhead is justified."
                 )
 
+        usage_ba: Optional[Dict[str, Any]] = None
+        if cutoff and all_usage_sessions:
+            ba = compare_usage_before_after(all_usage_sessions, cutoff)
+            if ba["before"]["sessions"] > 0 or ba["after"]["sessions"] > 0:
+                usage_ba = ba
+
         post_intervention_recurrence.append(
             {
                 "improvement_id": imp["improvement_id"],
@@ -718,6 +764,7 @@ def build_metrics_report(
                 "cost_impact_note": cost_note,
                 "cost_tradeoff_warning": cost_tradeoff_warning,
                 "exposure": exposure,
+                "usage_before_after": usage_ba,
                 "escalation_hint": escalation_hint,
             }
         )
@@ -825,6 +872,9 @@ def build_metrics_report(
             + ", ".join(overhead_removal_candidates)
         )
 
+    usage_agg = aggregate_usage_sessions(period_usage_sessions) if include_usage else None
+    usage_sigs = detect_usage_signals(usage_agg, period_usage_sessions) if usage_agg else []
+
     return {
         "metric_definition_version": METRIC_DEFINITION_VERSION,
         "measurement_period": {"since": norm_since, "until": norm_until},
@@ -893,6 +943,17 @@ def build_metrics_report(
             "post_intervention_recurrence": post_intervention_recurrence,
         },
         "engineering_outcomes": task_summary,
+        "ai_usage_telemetry": (
+            {
+                "sources": usage_source_counts,
+                "sync_result": usage_sync_result,
+                "summary": usage_agg,
+                "signals": usage_sigs,
+                "warnings": usage_warnings,
+            }
+            if usage_agg is not None
+            else None
+        ),
         "hil_self_effectiveness": {
             "noise_rate_dismissed": _safe_rate(len(dismissed), total_incidents),
             "duplicate_rate": _safe_rate(len(duplicates), total_incidents),
@@ -1037,6 +1098,32 @@ def format_metrics_markdown(report: Dict[str, Any]) -> str:
                 f"- **Coverage:** `{cov.get('coverage_status', 'unknown')}` (git commits in period={cov.get('git_commits_in_period')}, usage recorded on {eng_o['total_logged'] - usage_c.get('missing_usage_tasks', 0)}/{eng_o['total_logged']} task(s))",
             ]
         )
+
+    ai_u = report.get("ai_usage_telemetry")
+    if isinstance(ai_u, dict) and isinstance(ai_u.get("summary"), dict):
+        us = ai_u["summary"]
+        if us.get("sessions_count", 0) > 0:
+            toks = us["tokens"]
+            avg = us["averages_per_session"]
+            cost_s = (
+                f"${us['cost_usd_known_total']:.4f}"
+                if us.get("cost_usd_known_total") is not None
+                else "n/a"
+            )
+            lines.extend(
+                [
+                    "",
+                    "### AI Usage, Tool, Web Search & MCP Telemetry (Provider Logs + Snapshots)",
+                    f"- **Sessions:** {us['sessions_count']} (turns={us['turns_total']}, avg tools/session={avg['tool_calls']})",
+                    f"- **Measured tokens:** total_io={toks['total']:,} (input={toks['input']:,}, output={toks['output']:,}, cache_read={toks['cache_read']:,}) | **Cost (USD):** {cost_s}",
+                    f"- **Tool / Web / MCP calls:** tools={us['tool_calls_total']:,} (failed={us['tool_calls_failed']}), "
+                    f"web_search={us['web_search_requests']}, web_fetch={us['web_fetch_requests']}, "
+                    f"mcp={us['mcp_calls_total']}, subagents={us['subagent_sessions_total']}",
+                ]
+            )
+            if us.get("by_mcp_server"):
+                mcp_s = ", ".join(f"`{m['server']}`={m['calls']}" for m in us["by_mcp_server"][:6])
+                lines.append(f"- **MCP servers:** {mcp_s}")
 
     lines.extend(
         [

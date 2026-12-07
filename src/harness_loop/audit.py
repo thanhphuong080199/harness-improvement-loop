@@ -658,9 +658,17 @@ def format_historical_recall_markdown(recall: Dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def build_pre_audit_report(store: ProjectStore) -> Dict[str, Any]:
+def build_pre_audit_report(
+    store: ProjectStore,
+    *,
+    include_usage: bool = True,
+    sync_usage: bool = False,
+    claude_projects_dir: Optional[Path] = None,
+    antigravity_brain_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
     """Generate a compact, evidence-first pre-audit summary without any LLM calls."""
     from .inventory import load_inventory
+    from .usage import build_usage_report
 
     incidents = store.list_incidents()
     improvements = store.list_improvements()
@@ -999,6 +1007,34 @@ def build_pre_audit_report(store: ProjectStore) -> Dict[str, Any]:
         "degradation_observations": degradation_observations,
     }
 
+    usage_summary: Optional[Dict[str, Any]] = None
+    if include_usage:
+        u_rep = build_usage_report(
+            store,
+            sync=sync_usage,
+            claude_projects_dir=claude_projects_dir,
+            antigravity_brain_dir=antigravity_brain_dir,
+        )
+        us = u_rep["summary"]
+        usage_summary = {
+            "sessions_count": us["sessions_count"],
+            "sources": u_rep["sources"],
+            "sync_result": u_rep.get("sync_result"),
+            "tokens": us["tokens"],
+            "cost_usd_known_total": us["cost_usd_known_total"],
+            "tool_calls_total": us["tool_calls_total"],
+            "tool_calls_failed": us["tool_calls_failed"],
+            "tool_failure_rate": us["tool_failure_rate"],
+            "web_search_requests": us["web_search_requests"],
+            "web_fetch_requests": us["web_fetch_requests"],
+            "mcp_calls_total": us["mcp_calls_total"],
+            "by_agent": us["by_agent"],
+            "top_tools": us["top_tools"][:8],
+            "by_mcp_server": us["by_mcp_server"][:8],
+            "signals": u_rep["signals"],
+            "warnings": u_rep["warnings"],
+        }
+
     return {
         "project_id": store.get_project_id(),
         "project_root": str(store.project_root),
@@ -1022,6 +1058,7 @@ def build_pre_audit_report(store: ProjectStore) -> Dict[str, Any]:
             "recall_command_hint": "hil recall --concern <id> | --failure-mode <id> | --component <path>",
         },
         "cumulative_complexity_signals": cumulative_complexity_signals,
+        "usage_summary": usage_summary,
     }
 
 
@@ -1154,6 +1191,36 @@ def format_pre_audit_markdown(report: Dict[str, Any]) -> str:
         lines.extend(["", "## Cumulative Harness Complexity Signals (Consider Consolidation / Removal)"])
         for s in comp_sigs:
             lines.append(f"- {s}")
+
+    u_sum = report.get("usage_summary")
+    if isinstance(u_sum, dict) and u_sum.get("sessions_count", 0) > 0:
+        toks = u_sum.get("tokens") or {}
+        cost_part = (
+            f" | cost=${u_sum['cost_usd_known_total']:.4f}"
+            if u_sum.get("cost_usd_known_total") is not None
+            else ""
+        )
+        lines.extend(
+            [
+                "",
+                "## AI Usage & Tool Signals (Read-Only Telemetry)",
+                f"- **Observed sessions:** {u_sum['sessions_count']} | "
+                f"tokens_io={toks.get('total', 0):,} (cache_read={toks.get('cache_read', 0):,}){cost_part}",
+                f"- **Tool activity:** total={u_sum['tool_calls_total']:,} (failed={u_sum['tool_calls_failed']}) | "
+                f"web_search={u_sum['web_search_requests']} | web_fetch={u_sum['web_fetch_requests']} | "
+                f"mcp={u_sum['mcp_calls_total']}",
+            ]
+        )
+        if u_sum.get("by_mcp_server"):
+            mcp_s = ", ".join(
+                f"`{m['server']}`={m['calls']}" + (f" (fail={m['failed']})" if m.get("failed") else "")
+                for m in u_sum["by_mcp_server"][:6]
+            )
+            lines.append(f"- **MCP servers:** {mcp_s}")
+        for sig in u_sum.get("signals", []):
+            lines.append(
+                f"- **Signal [{sig['severity']}] `{sig['signal_type']}`:** {sig['observation']} — {sig['suggested_check']}"
+            )
 
     return "\n".join(lines) + "\n"
 

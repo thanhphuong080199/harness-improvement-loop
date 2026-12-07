@@ -99,6 +99,13 @@ from .taxonomy import (
     format_taxonomy_markdown,
     get_taxonomy_snapshot,
 )
+from .usage import (
+    build_resource_evidence_from_session,
+    build_usage_report,
+    collect_project_usage_sessions,
+    format_usage_markdown,
+    select_session_for_attachment,
+)
 
 
 def _print_json(data: Any) -> None:
@@ -148,8 +155,21 @@ def _cmd_capture(args: argparse.Namespace) -> int:
     store = _store_from_args(args)
     project_id = args.project_id or store.get_project_id()
 
+    attached_session: Optional[dict] = None
+    if getattr(args, "from_latest_session", False) or getattr(args, "session_id", None):
+        usage_agent_filter: Optional[str] = None
+        if args.agent and args.agent.strip().lower() in ("claude", "claude-code", "claude_code", "antigravity", "agy"):
+            usage_agent_filter = args.agent
+        sessions, _, _ = collect_project_usage_sessions(store)
+        attached_session = select_session_for_attachment(
+            sessions,
+            session_id=getattr(args, "session_id", None),
+            agent=usage_agent_filter,
+        )
+
     has_res = any(
         [
+            attached_session is not None,
             args.model,
             args.reasoning_effort,
             args.task_type,
@@ -169,8 +189,9 @@ def _cmd_capture(args: argparse.Namespace) -> int:
             args.value_vs_cost,
         ]
     )
-    resource_evidence = (
-        build_resource_evidence(
+    if attached_session is not None:
+        resource_evidence = build_resource_evidence_from_session(
+            attached_session,
             model=args.model or "",
             reasoning_effort=args.reasoning_effort or "",
             task_type=args.task_type or "",
@@ -183,15 +204,36 @@ def _cmd_capture(args: argparse.Namespace) -> int:
             estimated_total_tokens=args.estimated_total_tokens,
             estimated_basis=args.estimated_basis or "",
             observed_quota_consumption=args.observed_quota or "",
-            execution_duration_seconds=args.duration_seconds,
+            duration_seconds=args.duration_seconds,
             activated_skills=args.activated_skill,
             rework_and_interventions=args.rework or "",
             suspected_overhead_sources=args.overhead_source,
             value_vs_cost_assessment=args.value_vs_cost or "",
         )
-        if has_res
-        else None
-    )
+    else:
+        resource_evidence = (
+            build_resource_evidence(
+                model=args.model or "",
+                reasoning_effort=args.reasoning_effort or "",
+                task_type=args.task_type or "",
+                task_complexity=args.task_complexity or "unknown",
+                task_outcome=args.task_outcome or "unknown",
+                measured_input_tokens=args.measured_input_tokens,
+                measured_output_tokens=args.measured_output_tokens,
+                measured_total_tokens=args.measured_total_tokens,
+                measured_source=args.measured_source or "",
+                estimated_total_tokens=args.estimated_total_tokens,
+                estimated_basis=args.estimated_basis or "",
+                observed_quota_consumption=args.observed_quota or "",
+                execution_duration_seconds=args.duration_seconds,
+                activated_skills=args.activated_skill,
+                rework_and_interventions=args.rework or "",
+                suspected_overhead_sources=args.overhead_source,
+                value_vs_cost_assessment=args.value_vs_cost or "",
+            )
+            if has_res
+            else None
+        )
 
     has_deg = any(
         [
@@ -252,6 +294,8 @@ def _cmd_capture(args: argparse.Namespace) -> int:
         invocation_source=args.invocation_source,
         allow_when_off=args.allow_when_off,
     )
+    if attached_session is not None:
+        store.save_usage_snapshot(attached_session, redact=True)
     if args.json:
         _print_json({"saved": saved, "related_candidates": similar})
     else:
@@ -442,6 +486,8 @@ def _cmd_show(args: argparse.Namespace) -> int:
         _print_json(store.get_observer_feedback(args.record_id))
     elif args.record_id.startswith("LES-"):
         _print_json(store.get_lesson(args.record_id))
+    elif args.record_id.startswith("USG-"):
+        _print_json(store.get_usage_snapshot(args.record_id))
     elif args.record_id.startswith("CAP-"):
         inv = load_inventory(store)
         if inv is None:
@@ -454,14 +500,18 @@ def _cmd_show(args: argparse.Namespace) -> int:
     else:
         raise StoreError(
             f"Unrecognized ID prefix: {args.record_id} "
-            f"(expected INC-..., IMP-..., TSK-..., OBS-..., LES-..., or CAP-...)"
+            f"(expected INC-..., IMP-..., TSK-..., OBS-..., LES-..., USG-..., or CAP-...)"
         )
     return 0
 
 
 def _cmd_audit(args: argparse.Namespace) -> int:
     store = _store_from_args(args)
-    report = build_pre_audit_report(store)
+    report = build_pre_audit_report(
+        store,
+        include_usage=not getattr(args, "no_usage", False),
+        sync_usage=getattr(args, "sync_usage", False),
+    )
     if args.json:
         _print_json(report)
     else:
@@ -472,7 +522,13 @@ def _cmd_audit(args: argparse.Namespace) -> int:
 def _cmd_metrics(args: argparse.Namespace) -> int:
     store = _store_from_args(args)
     since, until = resolve_days_window(args.days, args.since, args.until)
-    report = build_metrics_report(store, since=since, until=until)
+    report = build_metrics_report(
+        store,
+        since=since,
+        until=until,
+        include_usage=not getattr(args, "no_usage", False),
+        sync_usage=getattr(args, "sync_usage", False),
+    )
     if args.json:
         _print_json(report)
     else:
@@ -480,12 +536,49 @@ def _cmd_metrics(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_usage(args: argparse.Namespace) -> int:
+    store = _store_from_args(args)
+    if args.snapshots_only and args.live_only:
+        raise ValidationError("Cannot combine --snapshots-only and --live-only.")
+    report = build_usage_report(
+        store,
+        since=args.since,
+        until=args.until,
+        days=args.days,
+        agents=args.agent,
+        all_projects=args.all_projects,
+        include_live=not args.snapshots_only,
+        include_snapshots=not args.live_only,
+        sync=args.sync,
+        claude_projects_dir=Path(args.claude_dir).expanduser() if args.claude_dir else None,
+        antigravity_brain_dir=Path(args.antigravity_dir).expanduser() if args.antigravity_dir else None,
+    )
+    if args.json:
+        _print_json(report)
+    else:
+        print(format_usage_markdown(report), end="")
+    return 0
+
+
 def _cmd_task_log(args: argparse.Namespace) -> int:
     store = _store_from_args(args)
     project_id = store.get_project_id()
 
+    attached_session: Optional[dict] = None
+    if getattr(args, "from_latest_session", False) or getattr(args, "session_id", None):
+        usage_agent_filter: Optional[str] = None
+        if args.agent and args.agent.strip().lower() in ("claude", "claude-code", "claude_code", "antigravity", "agy"):
+            usage_agent_filter = args.agent
+        sessions, _, _ = collect_project_usage_sessions(store)
+        attached_session = select_session_for_attachment(
+            sessions,
+            session_id=getattr(args, "session_id", None),
+            agent=usage_agent_filter,
+        )
+
     has_res = any(
         [
+            attached_session is not None,
             args.measured_input_tokens is not None,
             args.measured_output_tokens is not None,
             args.measured_total_tokens is not None,
@@ -496,8 +589,9 @@ def _cmd_task_log(args: argparse.Namespace) -> int:
             args.duration_seconds is not None,
         ]
     )
-    resource_evidence = (
-        build_resource_evidence(
+    if attached_session is not None:
+        resource_evidence = build_resource_evidence_from_session(
+            attached_session,
             model=args.model or "",
             reasoning_effort=args.reasoning_effort or "",
             task_type=args.category or "",
@@ -510,20 +604,42 @@ def _cmd_task_log(args: argparse.Namespace) -> int:
             estimated_total_tokens=args.estimated_total_tokens,
             estimated_basis=args.estimated_basis or "",
             observed_quota_consumption=args.observed_quota or "",
-            execution_duration_seconds=args.duration_seconds,
+            duration_seconds=args.duration_seconds,
         )
-        if has_res
-        else None
-    )
+    else:
+        resource_evidence = (
+            build_resource_evidence(
+                model=args.model or "",
+                reasoning_effort=args.reasoning_effort or "",
+                task_type=args.category or "",
+                task_complexity=args.complexity or "unknown",
+                task_outcome=args.outcome or "unknown",
+                measured_input_tokens=args.measured_input_tokens,
+                measured_output_tokens=args.measured_output_tokens,
+                measured_total_tokens=args.measured_total_tokens,
+                measured_source=args.measured_source or "",
+                estimated_total_tokens=args.estimated_total_tokens,
+                estimated_basis=args.estimated_basis or "",
+                observed_quota_consumption=args.observed_quota or "",
+                execution_duration_seconds=args.duration_seconds,
+            )
+            if has_res
+            else None
+        )
+
+    effective_agent = args.agent
+    if (not effective_agent or effective_agent == "unknown") and attached_session is not None:
+        effective_agent = str(attached_session.get("coding_agent") or "unknown")
+    effective_model = args.model or (resource_evidence.get("model", "") if resource_evidence else "")
 
     rec = new_task(
         project_id=project_id,
         summary=args.summary,
         outcome=args.outcome,
-        coding_agent=args.agent,
+        coding_agent=effective_agent,
         task_category=args.category,
         task_complexity=args.complexity,
-        model=args.model or "",
+        model=effective_model,
         reasoning_effort=args.reasoning_effort or "",
         first_pass_success=_parse_optional_bool(args.first_pass),
         human_corrections=args.human_corrections,
@@ -533,6 +649,8 @@ def _cmd_task_log(args: argparse.Namespace) -> int:
         sampling_mode=args.sampling_mode,
     )
     saved = store.save_task(rec, redact=args.redact)
+    if attached_session is not None:
+        store.save_usage_snapshot(attached_session, redact=True)
     if args.json:
         _print_json(saved)
     else:
@@ -1308,6 +1426,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--value-vs-cost",
         help="Why resource consumption was disproportionate to task complexity, quality, and value",
     )
+    sp_cap.add_argument(
+        "--from-latest-session",
+        action="store_true",
+        help="Auto-populate measured tokens, duration, and tool/web/MCP usage from the latest local session log (and snapshot it)",
+    )
+    sp_cap.add_argument(
+        "--session-id",
+        help="Auto-populate measured usage from a specific session ID or USG-* snapshot ID",
+    )
     # Optional multi-label taxonomy flags (supports multiple concerns/failure modes + unclassified/unknown/custom:<slug>)
     sp_cap.add_argument("--concern", action="append", help="Related concern ID (repeatable; supports unclassified/unknown/custom:<slug>)")
     sp_cap.add_argument("--failure-mode", action="append", help="Observed failure mode ID (repeatable; supports unclassified/unknown/custom:<slug>)")
@@ -1386,7 +1513,7 @@ def build_parser() -> argparse.ArgumentParser:
     # show
     sp_show = sub.add_parser(
         "show",
-        help="Show full JSON record for an INC/IMP/TSK/OBS/LES/CAP ID",
+        help="Show full JSON record for an INC/IMP/TSK/OBS/LES/USG/CAP ID",
     )
     sp_show.add_argument("record_id")
     sp_show.add_argument("--root")
@@ -1395,6 +1522,16 @@ def build_parser() -> argparse.ArgumentParser:
     # audit
     sp_aud = sub.add_parser("audit", help="Run deterministic pre-audit report")
     sp_aud.add_argument("--root")
+    sp_aud.add_argument(
+        "--sync-usage",
+        action="store_true",
+        help="Persist compact session usage snapshots into .harness-loop/usage/ before auditing",
+    )
+    sp_aud.add_argument(
+        "--no-usage",
+        action="store_true",
+        help="Skip provider session usage telemetry scan",
+    )
     sp_aud.add_argument("--json", action="store_true")
     sp_aud.set_defaults(func=_cmd_audit)
 
@@ -1664,8 +1801,56 @@ def build_parser() -> argparse.ArgumentParser:
     sp_met.add_argument("--since", help="Filter records from date/timestamp (YYYY-MM-DD or ISO-8601 UTC)")
     sp_met.add_argument("--until", help="Filter records up to date/timestamp (YYYY-MM-DD or ISO-8601 UTC)")
     sp_met.add_argument("--days", type=int, help="Relative rolling window in days (e.g. 7, 30, 90)")
+    sp_met.add_argument(
+        "--sync-usage",
+        action="store_true",
+        help="Persist compact session usage snapshots into .harness-loop/usage/ before computing metrics",
+    )
+    sp_met.add_argument("--no-usage", action="store_true", help="Skip provider session usage telemetry scan")
     sp_met.add_argument("--json", action="store_true")
     sp_met.set_defaults(func=_cmd_metrics)
+
+    # usage (on-demand AI usage, tool call, web search, and MCP telemetry from Claude Code & Antigravity logs)
+    sp_usg = sub.add_parser(
+        "usage",
+        help="Inspect AI tokens, tool calls, web searches, and MCP calls from Claude Code & Antigravity logs (0 LLM calls)",
+    )
+    sp_usg.add_argument("--root", help="Project root directory")
+    sp_usg.add_argument("--since", help="Filter sessions from date/timestamp (YYYY-MM-DD or ISO-8601 UTC)")
+    sp_usg.add_argument("--until", help="Filter sessions up to date/timestamp (YYYY-MM-DD or ISO-8601 UTC)")
+    sp_usg.add_argument("--days", type=int, help="Relative rolling window in days (e.g. 7, 30, 90)")
+    sp_usg.add_argument(
+        "--agent",
+        action="append",
+        help="Filter by coding agent provider (repeatable: claude-code, antigravity; aliases: claude, agy)",
+    )
+    sp_usg.add_argument(
+        "--all-projects",
+        action="store_true",
+        help="Scan all repositories found in local provider logs instead of only the active project",
+    )
+    sp_usg.add_argument(
+        "--sync",
+        action="store_true",
+        help="Persist compact counter-only session snapshots into .harness-loop/usage/ for long-term retention",
+    )
+    sp_usg.add_argument(
+        "--snapshots-only",
+        action="store_true",
+        help="Read only persisted snapshots in .harness-loop/usage/ (skip live provider logs)",
+    )
+    sp_usg.add_argument(
+        "--live-only",
+        action="store_true",
+        help="Read only live provider logs (skip persisted snapshots)",
+    )
+    sp_usg.add_argument("--claude-dir", help="Override Claude Code projects log directory (default: ~/.claude/projects)")
+    sp_usg.add_argument(
+        "--antigravity-dir",
+        help="Override Antigravity brain directory (default: ~/.gemini/antigravity/brain)",
+    )
+    sp_usg.add_argument("--json", action="store_true")
+    sp_usg.set_defaults(func=_cmd_usage)
 
     # task (lightweight task outcome denominator records)
     sp_tsk = sub.add_parser("task", help="Log or list lightweight task outcome records (denominator for rate metrics)")
@@ -1693,6 +1878,15 @@ def build_parser() -> argparse.ArgumentParser:
     sp_tl.add_argument("--estimated-basis", help="Basis for estimated token figure")
     sp_tl.add_argument("--observed-quota", help="User-reported subscription quota observation")
     sp_tl.add_argument("--duration-seconds", type=float)
+    sp_tl.add_argument(
+        "--from-latest-session",
+        action="store_true",
+        help="Auto-populate measured tokens, duration, model, and tool/web/MCP usage from the latest local session log (and snapshot it)",
+    )
+    sp_tl.add_argument(
+        "--session-id",
+        help="Auto-populate measured usage from a specific session ID or USG-* snapshot ID",
+    )
     sp_tl.add_argument("--redact", action="store_true")
     sp_tl.add_argument("--json", action="store_true")
     sp_tl.set_defaults(func=_cmd_task_log)
